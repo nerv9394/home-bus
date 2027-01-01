@@ -612,6 +612,18 @@ export default {
       }
       return Response.json({ now: new Date(Date.now() + 288e5).toISOString().slice(11, 19), out });
     }
+    if (path === "/api/probe4") { // 暫時：公開檔案新舊
+      const out = {}, now = Date.now();
+      for (const f of ["GetBusData", "GetBusEvent", "GetEstimateTime"]) for (const [k, q, o] of [["plain", "", {}], ["nostore", "", { cache: "no-store" }], ["bust", "?t=" + now, {}]]) {
+        try {
+          const r = await fetch(`https://tcgbusfs.blob.core.windows.net/ntpcbus/${f}.gz${q}`, o), h = (x) => r.headers.get(x);
+          out[f + " " + k] = [r.status, "檔案 " + Math.round((now - Date.parse(h("last-modified"))) / 1000) + " 秒前", h("cf-cache-status"), h("age"), h("cache-control")];
+          if (f === "GetBusData" && k === "bust") { const ts = [...(await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text()).matchAll(/"DataTime":"([^"]+)"/g)].map((m) => (now + 288e5 - Date.parse(m[1].replace(" ", "T") + "Z")) / 1000).sort((x, y) => x - y); out.gpsAge = [ts[0], ts[ts.length >> 1], ts[(ts.length * 0.9) | 0]].map(Math.round); }
+          else await r.body.cancel();
+        } catch (e) { out[f + " " + k] = String(e); }
+      }
+      return Response.json(out);
+    }
     const next = path === "/api/next" && req.method === "GET";
     if (!h && !next) return new Response(PAGE, { headers: { "content-type": "text/html;charset=utf-8" } });
     if (!next && req.method !== "POST") return new Response("POST only", { status: 405 });
