@@ -44,7 +44,7 @@ button.on,button.main{background:var(--go);border-color:var(--go);color:var(--on
 .num{background:#fff;color:#0b6b43;border:2px solid #0b6b43;border-radius:50%;font:700 13px/22px system-ui;text-align:center}.num.on{background:#0b6b43;color:#fff}.here{background:#c0142b;border:2px solid #fff;border-radius:50%}
 dialog{width:min(420px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:0;border-radius:16px;padding:20px;background:var(--card);color:var(--fg)}dialog::backdrop{background:rgba(0,0,0,.5)}dialog button{background:var(--bg)}dialog button.main{background:var(--go)}dialog ol{list-style:decimal;padding-left:22px}dialog li{margin:6px 0}
 #at{width:auto;min-width:104px;text-align:center}
-#opts .row .sub{display:block}#down,#swap{min-width:58px;text-align:center}#swaprow[hidden]{display:none}
+#waynote:empty{display:none}#waynote{margin:-6px 0 12px}#opts .row .sub{display:block}#down,#swap{min-width:58px;text-align:center}#swaprow[hidden]{display:none}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .chips button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chips button[aria-pressed=false]{opacity:.5;text-decoration:line-through}
@@ -85,7 +85,7 @@ h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{wi
 <details id="opts"><summary id="optsum"></summary>
 <div class="row"><label class="grow" for="mode">我現在</label><select id="mode"></select></div>
 <div id="where" hidden></div>
-<div id="wayrow"><div class="sub" id="waylabel">怎麼去站牌（估計）</div><div class="ways" id="way" role="group" aria-labelledby="waylabel"></div></div>
+<div id="wayrow"><div class="sub" id="waylabel">怎麼去站牌（估計）</div><div class="ways" id="way" role="group" aria-labelledby="waylabel"></div><div class="sub" id="waynote"></div></div>
 <div class="row"><span class="grow">預備時間<span class="sub" id="downnote"></span></span><button id="dless" aria-label="預備少一分鐘">−</button><b id="down" aria-live="polite"></b><button id="dmore" aria-label="預備多一分鐘">＋</button></div>
 <div class="row" id="swaprow"><span class="grow">轉車時間<span class="sub">捷運下車走到站牌</span></span><button id="sless" aria-label="轉車少一分鐘">−</button><b id="swap" aria-live="polite"></b><button id="smore" aria-label="轉車多一分鐘">＋</button></div>
 <div class="row"><span class="grow">一起走<span class="sub">走路時間變 1.5 倍</span></span><button id="kid">小朋友</button><button id="old">長者</button></div>
@@ -210,7 +210,7 @@ function ways(to){
   var m=dist(o,to),end=station(to,500),st=onTrain?+mode:station(o,1000);
   w.walk=footMin(m)<1?0:footMin(m)+(onTrain?swapMin(to):0);
   if(end>=0&&st>=0&&(onTrain||st!==end))w.mrt=(onTrain||o.speed>6?0:footMin(dist(o,BL[st]))+PLATFORM)+ride(st,end)+swapMin(to);
-  if(m>=400)w.car=m*1.4/330+2; // 市區約時速 20 公里，加上下車；直接開到站牌。太近就不列
+  w.car=m*1.4/330+2; // 市區約時速 20 公里，加上下車；直接開到站牌
   return w;
 }
 function lead(to,by){
@@ -561,6 +561,7 @@ var bestWalk=0,bestStop='';
 function drawWays(t){
   $('waylabel').textContent='怎麼去'+(bestStop?'「'+bestStop+'」站牌':'站牌')+'（估計）';
   var W=$('way'),w=t.from&&mode!=='here'?ways(t.from):{};$('wayrow').hidden=!Object.keys(w).length;
+  $('waynote').textContent=w.mrt!=null||!Object.keys(w).length?'':station(t.from,500)<0?'捷運不能選：起點附近沒有板南線車站':'捷運不能選：你附近沒有其他板南線車站';
   W.textContent='';
   ['walk','mrt','car'].forEach(function(k){
     var on=!arrive.mine&&arrive.how===k,b=el('button',on?'on':'',WAY[k]);b.appendChild(el('b','',w[k]==null?'—':Math.round(w[k])+(k==='car'?0:wk(bestWalk))+' 分鐘'));
