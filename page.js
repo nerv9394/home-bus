@@ -129,9 +129,13 @@ function hm(t){var d=new Date(t);return ('0'+d.getHours()).slice(-2)+':'+('0'+d.
 function mins(ms){return Math.round(ms/60000)}
 var KIND={live:'即時',est:'依車輛位置推算',sched:'表定'};
 function wait(b){var m=Math.floor((b.at-Date.now())/60000);return m<1?'即將進站':m+' 分鐘'}
-function post(path,body){
+function post(path,body,again){
   return fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
-   .then(function(r){return r.json()},function(){throw new Error('連不上網路')})
+   .then(function(r){
+     // 免費主機偶爾超過運算上限（503，不是 JSON）。已做完的部分有存起來，再試就能接著做
+     if(r.status===503&&(again||0)<3)return new Promise(function(ok){setTimeout(ok,700)}).then(function(){return post(path,body,(again||0)+1)});
+     return r.json().catch(function(){throw new Error('伺服器忙線中，請稍後再試')})
+   },function(){throw new Error('連不上網路')})
    .then(function(j){if(j.error)throw new Error(j.error);return j});
 }
 // 定位被拒時的說明。網頁不能自己重開被拒絕的權限，只能重新詢問或教使用者去設定
