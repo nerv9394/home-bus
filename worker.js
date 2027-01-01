@@ -162,7 +162,7 @@ async function linesBetween(env, city, pairs) {
   const rows = [...ids].map((u) => JSON.parse(lineOf(books[bucket(u)], u) || "[]"));
   return rows.flat()
     .filter((x) => pairs.some(([a, b]) => x.t.some((s) => inBox(a, s[2], s[3])) && x.t.some((s) => inBox(b, s[2], s[3]))))
-    .map((x) => ({ RouteUID: x.u, SubRouteUID: x.s, Direction: x.d, RouteName: { Zh_tw: x.n }, Stops: x.t.map((s, k) => ({ StopUID: s[0], ...asStop(s[1], s[2], s[3]), StopSequence: k + 1 })) }));
+    .map((x) => ({ RouteUID: x.u, Road: x.g ? `/${city}/s/${x.s}_${x.d}.json` : undefined, SubRouteUID: x.s, Direction: x.d, RouteName: { Zh_tw: x.n }, Stops: x.t.map((s, k) => ({ StopUID: s[0], ...asStop(s[1], s[2], s[3]), StopSequence: k + 1 })) }));
 }
 const live = (s) => typeof s.EstimateTime === "number" && s.EstimateTime >= 0;
 const pos = (s) => s.StopPosition && { lat: s.StopPosition.PositionLat, lon: s.StopPosition.PositionLon };
@@ -264,11 +264,12 @@ export function direct(shapeRows, from, to, r0, fromOnly, toOnly) {
   for (const r of shapeRows) {
     const stops = r.Stops.slice().sort((a, b) => a.StopSequence - b.StopSequence);
     const e = findEnds(stops, from, to, r0, fromOnly, toOnly);
-    if (e) out.push({ ...e, stops, uid: r.RouteUID, sub: r.SubRouteUID, dir: r.Direction, route: name(r.RouteName) });
+    if (e) out.push({ ...e, stops, uid: r.RouteUID, sub: r.SubRouteUID, road: r.Road, dir: r.Direction, route: name(r.RouteName) });
   }
   // 同一條附屬路線的對向，用來找還沒折返的車
   for (const l of out) {
     const o = shapeRows.find((r) => r.SubRouteUID === l.sub && r.RouteUID === l.uid && r.Direction === 1 - l.dir);
+    if (o) l.oppRoad = o.Road;
     if (o) l.opp = o.Stops.slice().sort((a, b) => a.StopSequence - b.StopSequence);
   }
   return out.sort((a, b) => a.fromM + a.toM - b.fromM - b.toM);
@@ -396,6 +397,8 @@ export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) 
           // 地圖上的路線：車 → 你的站 → 下車站
           bus.path = line([...(bus.back ? [...l.opp.slice(bus.idx), ...stops.slice(0, k)] : stops.slice(bus.idx, k)), ...stops.slice(k, l.j + 1)]);
           bus.ride = line(stops.slice(k, l.j + 1)).length;
+          // 實際道路：[檔案, 從第幾站, 到第幾站]，最後一段是你搭的路段
+          if (l.road && (!bus.back || l.oppRoad)) bus.road = [...(bus.back ? [[l.oppRoad, bus.idx, l.opp.length - 1], [l.road, 0, k]] : [[l.road, bus.idx, k]]), [l.road, k, l.j]];
         }
         const type = soon ? undefined : (bus && bus.type) || same;
         const maybe = soon ? (bus && bus.type) || (same && { low: same.low, size: same.size }) : undefined;

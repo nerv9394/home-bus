@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { pathToFileURL } from "node:url";
 import { bucket, tile } from "../grid.js";
+import { lines, trace } from "./road.mjs";
 
 const SRC = { NewTaipei: ["ntpcbus", "NWT"], Taipei: ["blobbus", "TPE"] };
 
@@ -55,6 +56,27 @@ export function cars(xml) {
   return out;
 }
 
+// 實際行駛路線：每條附屬路線、每個方向一個檔，手機按「車在哪」時才直接讀。配得上的在 rows 標 g
+async function writeRoads(city, rows, routes, text) {
+  let list = [];
+  try { list = JSON.parse(text); list = Array.isArray(list) ? list : list.BusInfo || []; } catch (e) { console.warn(city, "軌跡讀不到：", e.message); }
+  const by = new Map(), nid = new Map(routes.map((r) => [String(r.Id), String(r.NId)]));
+  const add = (k, l) => (by.get(k) || by.set(k, []).get(k)).push(...l);
+  for (const x of list) { const l = lines(x.wkt); add("r" + x.RouteID, l); add("n" + x.UniRouteId, l); }
+  mkdirSync(`data/${city}/s`, { recursive: true });
+  const t0 = Date.now(); let ok = 0, chars = 0; const bad = [], errs = [];
+  for (const x of rows) {
+    const id = x.u.slice(3), all = by.get("r" + id) || by.get("n" + nid.get(id));
+    const road = all && trace(all, x.t.map((s) => [s[2], s[3]]));
+    if (!road) { bad.push(x.n + "_" + x.d + (all ? ":" + all.length : ":none")); continue; }
+    const out = JSON.stringify({ p: road.p, s: road.s });
+    writeFileSync(`data/${city}/s/${x.s}_${x.d}.json`, out);
+    x.g = 1; ok++; chars += out.length; errs.push(road.err);
+  }
+  errs.sort((a, b) => a - b);
+  return { ok, of: rows.length, chars, sec: Math.round((Date.now() - t0) / 1000), mid: errs[errs.length >> 1], p95: errs[Math.floor(errs.length * 0.95)], bad: bad.slice(0, 60), raw: list.length, keys: list[0] && Object.keys(list[0]), mine: rows.filter((x) => /^(藍38|847|847區|596|889)$/.test(x.n)).map((x) => x.n + "_" + x.d + ":" + (x.g || 0)) };
+}
+
 async function get(dir, file, raw) {
   for (let n = 1; ; n++) {
     try {
@@ -78,13 +100,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const raw = { stops, routes, paths }, rows = shapes(raw, uid), spots = places(raw);
     // 資料明顯不完整就中止部署，網站會繼續用上一版
     if (rows.length < 300 || spots.length < 3000) throw new Error(`${city} 資料不完整：${rows.length} 條、${spots.length} 站`);
+    const roads = await writeRoads(city, rows, raw.routes, await get(dir, "GetBusShape", true).catch((e) => (console.warn(e.message), "[]")));
     const files = pack(rows, spots), size = Object.values(files).reduce((a, x) => a + x.length, 0);
     mkdirSync(`data/${city}/r`, { recursive: true });
     for (const [k, v] of Object.entries(files)) writeFileSync(`data/${city}/${k}`, v);
     // 車種拿不到不影響班次，照樣部署
     const list = cars(await get(dir, "GetBusVehicleList", true).catch((e) => (console.warn(e.message), "")));
     writeFileSync(`data/${city}/cars.txt`, list.join("\n") + "\n");
-    meta[city] = { lines: rows.length, stops: spots.length, cars: list.length, files: Object.keys(files).length, chars: size };
+    meta[city] = { lines: rows.length, stops: spots.length, cars: list.length, roads, files: Object.keys(files).length, chars: size };
   }
   writeFileSync("data/meta.json", JSON.stringify(meta));
   console.log("公車路線資料", JSON.stringify(meta));

@@ -35,6 +35,19 @@ vb = plan(sl, ve, Date.now(), [ev({ BusID: "P1", Latitude: "25.088", GoBack: "1"
   const b = plan(ll, all, Date.now(), [{ BusID: "BK", RouteID: sub, GoBack: "1", DutyStatus: "1", CarType: "1", Latitude: "25.09", Longitude: "121.4" }], {}).buses[0];
   assert.deepEqual([b.bus.plate, b.bus.back], ["BK", true]); assert.ok(b.bus.path.length > b.bus.ride && b.bus.ride >= 2);
 }
+{ // 實際道路：同方向一段；還在對向時先接對向那條
+  const rev = { ...shape([...N].reverse(), [...LAT].reverse(), 1), SubRouteUID: "NWT55", Road: "/b" }, fwd = { ...shape(N, LAT), SubRouteUID: "NWT55", Road: "/a" };
+  const ll = direct([fwd, rev], from, to), rows = (sec) => N.map((n, i) => ({ RouteUID: "R", StopUID: n, StopStatus: 1, EstimateTime: sec + i * 60 }));
+  const car = (lat, dir) => ({ BusID: "X", RouteID: "55", GoBack: dir, DutyStatus: "1", CarType: "1", Latitude: String(lat), Longitude: "121.4" });
+  assert.deepEqual(plan(ll, rows(960), Date.now(), [car(25.1, "0")], {}).buses[0].bus.road, [["/a", 0, 4], ["/a", 4, 6]]);
+  assert.deepEqual(plan(ll, rows(960), Date.now(), [car(25.09, "1")], {}).buses[0].bus.road, [["/b", 6, 7], ["/a", 0, 4], ["/a", 4, 6]]);
+  const { lines, trace } = await import("../scripts/road.mjs");
+  // 去回程合在一條的軌跡，也能各自切出正確的方向
+  const both = lines("LINESTRING (121.5 25.0, 121.5 25.01, 121.52 25.01, 121.52 25.0, 121.5201 25.0, 121.5201 25.0101, 121.5 25.0101, 121.4999 25.0)"), go = [[25.001, 121.5002], [25.0098, 121.505], [25.0098, 121.515], [25.002, 121.5198]];
+  const r = trace(both, go); let y = 0, x = 0; const pts = []; for (let i = 0; i < r.p.length; i += 2) pts.push([(y += r.p[i]) / 1e5, (x += r.p[i + 1]) / 1e5]);
+  assert.deepEqual([pts[0], pts[r.s[1]], pts.at(-1), r.s], [[25.001, 121.5], [25.01, 121.505], [25.002, 121.52], [0, 2, 3, 5]]);
+  assert.equal(trace(both, [[24, 121], [24.1, 121]]), null);
+}
 { // 還沒發車：對向快到終點的車配給表定班次，再後面的車另外推算
   const rev = { ...shape([...N].reverse(), [...LAT].reverse(), 1), SubRouteUID: "NWT55" }; rev.Stops = rev.Stops.map((s) => ({ ...s, StopUID: "R" + s.StopUID }));
   const ll = direct([{ ...shape(N, LAT), SubRouteUID: "NWT55" }, rev], from, to);

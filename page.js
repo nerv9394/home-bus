@@ -366,7 +366,7 @@ function busPanel(b){
   var v=b.bus,d=el('div','wide panel');
   d.appendChild(el('div','',(v.guess?'可能是這輛：':'')+(v.wait?'在頭站 '+v.at+' 等發車，離你 '+v.left+' 站':v.back?'還在對向，'+v.at+' 附近，折返後再 '+v.left+' 站到':v.left?'在 '+v.at+' 附近，還有 '+v.left+' 站':b.at-data.updated>120000?'在 '+v.at+' 附近，等發車':'已經到你的站附近')+(v.t?'（'+v.t+' 的位置）':'')));
   d.appendChild(el('div','sub','車牌 '+v.plate+(v.type&&v.type.ramp!=null?(v.type.ramp?'・有斜坡或升降設備':'・沒有斜坡設備'):'')));
-  if(v.lat&&v.blat){miniMap(d,[{name:'公車',lat:v.lat,lon:v.lon,icon:'bus',color:'#1f5fbf',cap:b.route,tap:function(){}},{name:b.board,lat:v.blat,lon:v.blon,icon:'stop',color:hue(b.board),cap:b.board,tap:function(){}}].concat(v.path&&v.ride>1?[{name:b.alight,lat:v.path[v.path.length-1][0],lon:v.path[v.path.length-1][1],icon:'flag',color:'#4a5550',cap:b.alight,tap:function(){}}]:[]),null,v);d.appendChild(el('div','sub','實線是車到你的站，虛線是你搭的路段。線是站牌相連，不是實際道路。按「更新班次」車會跟著動'))}
+  if(v.lat&&v.blat){miniMap(d,[{name:'公車',lat:v.lat,lon:v.lon,icon:'bus',color:'#1f5fbf',cap:b.route,tap:function(){}},{name:b.board,lat:v.blat,lon:v.blon,icon:'stop',color:hue(b.board),cap:b.board,tap:function(){}}].concat(v.path&&v.ride>1?[{name:b.alight,lat:v.path[v.path.length-1][0],lon:v.path[v.path.length-1][1],icon:'flag',color:'#4a5550',cap:b.alight,tap:function(){}}]:[]),null,v);var tip=el('div','sub','實線是車到你的站，虛線是你搭的路段。線是站牌相連，不是實際道路。按「更新班次」車會跟著動');v.drawn=function(){tip.textContent='實線是車到你的站，虛線是你搭的路段。按「更新班次」車會跟著動'};d.appendChild(tip)}
   panel={key:key,el:d};return d;
 }
 function drawStops(t,bs,ok,can){
@@ -511,22 +511,42 @@ function mapPick(start,done){
 }
 // 清單上方的小地圖：編號對應清單，點編號等於點那一項。不能拖動，才不會卡住頁面捲動
 function pinned(x){var e=el('div');e.appendChild(glyph(x.icon,x.color));e.appendChild(el('span','cap',x.cap));return e}
+// 實際道路：讀路線檔，切出「車到你的站」和「你搭的路段」。拿不到就回傳 null，改用站牌相連
+var roads={};
+function roadFile(f){return roads[f]=roads[f]||fetch(f).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(j){
+  var y=0,x=0,o=[];for(var i=0;i<j.p.length;i+=2)o.push([(y+=j.p[i])/1e5,(x+=j.p[i+1])/1e5]);return {p:o,s:j.s}}).catch(function(){delete roads[f];return null})}
+function roadOf(v){
+  if(!v||!v.road)return Promise.resolve(null);
+  var job=Promise.all(v.road.map(function(q){return roadFile(q[0])})).then(function(js){
+    if(js.some(function(j){return !j}))return null;
+    var cut=v.road.map(function(q,i){return js[i].p.slice(js[i].s[q[1]],js[i].s[q[2]]+1)}),ride=cut.pop(),go=[].concat.apply([],cut);
+    // 從車的位置接上道路：在車前後各一站之間，找最近的一段
+    var q=v.road[0],j=js[0],a=j.s[Math.max(0,q[1]-1)],b=j.s[Math.min(j.s.length-1,Math.min(q[2],q[1]+2))],end=j.s[q[2]],k=Math.cos(v.lat*Math.PI/180),d=1/0,at=-1,hit=null;
+    for(var i=a;i<b;i++){
+      var A=j.p[i],B=j.p[i+1],dy=B[0]-A[0],dx=(B[1]-A[1])*k,n=dx*dx+dy*dy,t=n?Math.max(0,Math.min(1,((v.lat-A[0])*dy+(v.lon-A[1])*k*dx)/n)):0,py=A[0]+t*dy,px=A[1]+t*(B[1]-A[1]),e=Math.hypot(v.lat-py,(v.lon-px)*k);
+      if(e<d){d=e;at=i;hit=[py,px]}
+    }
+    if(hit&&d*111320<150&&at<=end)go=[hit].concat(j.p.slice(at+1,end+1),[].concat.apply([],cut.slice(1)));
+    return {go:[[v.lat,v.lon]].concat(go),ride:ride};
+  });
+  return Promise.race([job,new Promise(function(ok){setTimeout(ok,4000,null)})]).catch(function(){return null});
+}
 function miniMap(box,list,center,way){
   var m=el('div','mini');box.appendChild(m);var marks=[];
   function paint(){marks.forEach(function(k,i){var e=k.getElement();if(e)e.classList.toggle('on',!!(list[i].on&&list[i].on()))})}
-  loadLeaf().then(function(){
+  Promise.all([loadLeaf(),roadOf(way)]).then(function(got){
     if(!m.isConnected)return;
-    var M=L.map(m,{dragging:false,touchZoom:false,scrollWheelZoom:false,doubleClickZoom:false,boxZoom:false,keyboard:false,zoomControl:false,zoomSnap:0});tiles(M);
+    var road=got[1],M=L.map(m,{dragging:false,touchZoom:false,scrollWheelZoom:false,doubleClickZoom:false,boxZoom:false,keyboard:false,zoomControl:false,zoomSnap:0});tiles(M);
     var pts=list.map(function(x){return [x.lat,x.lon]});if(center)pts.push([center.lat,center.lon]);
     if(way&&way.path){
-      var cut=way.path.length-way.ride,go=[[way.lat,way.lon]].concat(way.path.slice(way.path.length-way.ride>0?1:0,cut+1)),ride=way.path.slice(cut);pts=pts.concat(way.path);
+      var cut=way.path.length-way.ride,go=[[way.lat,way.lon]].concat(way.path.slice(way.path.length-way.ride>0?1:0,cut+1)),ride=way.path.slice(cut);if(road){go=road.go;ride=road.ride;if(way.drawn)way.drawn()}pts=pts.concat(way.path,go,ride);
       L.polyline(ride,{color:'#0b6b43',weight:4,opacity:.55,dashArray:'2 8',interactive:false}).addTo(M);
       L.polyline(go,{color:'#0b6b43',weight:5,opacity:.85,interactive:false}).addTo(M);
       way.path.forEach(function(q){L.circleMarker(q,{radius:3,color:'#0b6b43',weight:1.5,fillColor:'#fff',fillOpacity:1,interactive:false}).addTo(M)});
     }
     if(way&&way.path){
       // 先對準車和你的站；按鈕切換看全程
-      var near=[[way.lat,way.lon],[way.blat,way.blon]].concat(way.path.slice(0,way.path.length-way.ride+1)),sw=el('button','full','看全程');
+      var near=[[way.lat,way.lon],[way.blat,way.blon]].concat(way.path.slice(0,way.path.length-way.ride+1),road?road.go:[]),sw=el('button','full','看全程');
       function fit(){M.fitBounds(wholeWay?pts:near,{paddingTopLeft:[48,26],paddingBottomRight:[48,50],maxZoom:16,animate:false});sw.textContent=wholeWay?'看車的位置':'看全程'}
       sw.type='button';sw.onclick=function(){wholeWay=!wholeWay;fit()};m.parentNode.insertBefore(sw,m.nextSibling);fit();
     }else M.fitBounds(pts,list[0].icon?{paddingTopLeft:[56,26],paddingBottomRight:[56,56],maxZoom:17}:{padding:[22,22],maxZoom:17});
