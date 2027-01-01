@@ -158,4 +158,12 @@ const ic = await w.fetch(new Request("http://x/icon-180.png"), {}); assert.equal
   assert.equal((await call("/api/stops", { q: "中中" }, e)).stops.length, 0);
   assert.match((await call("/api/stops", { q: "迄迄" }, { ASSETS: (forget(), { fetch: async () => new Response("", { status: 500 }) }) })).error, /出錯/);
 }
+{ // 六條行程、每個檔案都要讀時，仍低於免費版每次 50 個的上限
+  const many = Array.from({ length: 60 }, (_, k) => shape(N, LAT, 0, "NWT" + (3000 + k), "路" + k)), box = {};
+  for (const c of ["NewTaipei", "Taipei"]) Object.assign(box, Object.fromEntries(Object.entries(pack(many.map((x) => ({ u: x.RouteUID, s: "", d: 0, n: x.RouteName.Zh_tw, t: x.Stops.map((s) => ["NWT1", s.StopName.Zh_tw, s.StopPosition.PositionLat, s.StopPosition.PositionLon]) })), [])).map(([k, v]) => [c + "/" + k, v])));
+  const e = { ASSETS: store(box) }, real = e.ASSETS.fetch; let n = 0;
+  e.ASSETS.fetch = (r) => (n++, real(r)); const f = globalThis.fetch; globalThis.fetch = async () => (n++, new Response("", { status: 500 }));
+  await call("/api/plan", { trips: Array.from({ length: 6 }, () => ({ from, to })) }, e); globalThis.fetch = f;
+  assert.ok(n > 15 && n <= 30, "讀取次數 " + n);
+}
 console.log("all ok");

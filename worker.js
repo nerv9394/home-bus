@@ -90,7 +90,7 @@ async function readFile(env, path) {
   if (!r.ok && r.status !== 404) throw new Error(path + " " + r.status);
   const text = r.ok ? await r.text() : ""; // 404：那一格沒有站牌
   if (!r.ok && r.body) await r.body.cancel();
-  if (files.size > 80) files.clear();
+  if (files.size > 60) files.clear();
   files.set(path, text);
   return text;
 }
@@ -107,15 +107,21 @@ async function getFleet(env, city) {
   }
   return fleets.get(city);
 }
-// 某個位置附近的格子：{ r: 路線編號, s: [站名, 緯度, 經度] }
-async function cellsNear(env, city, p) {
+// 取出某一行（行首是 key）
+function lineOf(text, key) {
+  const k = key + "\t", at = text.startsWith(k) ? 0 : text.indexOf("\n" + k) + 1;
+  return at || text.startsWith(k) ? text.slice(at + k.length, text.indexOf("\n", at)) : "";
+}
+// 某個位置附近的格子裡，經過哪些路線
+function routesNear(grid, p) {
   const keys = new Set();
   for (const a of [-0.006, 0.006]) for (const o of [-0.007, 0.007]) keys.add(tile(p.lat + a, p.lon + o));
-  return (await Promise.all([...keys].map((k) => readFile(env, `${city}/t/${k}.json`)))).filter(Boolean).map((x) => JSON.parse(x));
+  return new Set([...keys].flatMap((k) => lineOf(grid, k).split(",")).filter(Boolean));
 }
 const asStop = (n, lat, lon) => ({ StopName: { Zh_tw: n }, StopPosition: { PositionLat: lat, PositionLon: lon } });
 async function stopsNear(env, city, p) {
-  return (await cellsNear(env, city, p)).flatMap((c) => c.s).filter((s) => inBox(p, s[1], s[2])).map((s) => asStop(...s));
+  return (await readFile(env, city + "/stops.txt")).split("\n").map((l) => l.split("\t"))
+    .filter((s) => s[2] && inBox(p, +s[1], +s[2])).map((s) => asStop(s[0], +s[1], +s[2]));
 }
 async function stopsNamed(env, city, q) {
   const out = [];
@@ -129,17 +135,13 @@ async function stopsNamed(env, city, q) {
 }
 // 同時經過兩端附近的路線。pairs：[[起點, 終點], …]
 async function linesBetween(env, city, pairs) {
-  const ids = new Set();
-  await Promise.all(pairs.map(async ([a, b]) => {
-    const [x, y] = await Promise.all([a, b].map(async (p) => new Set((await cellsNear(env, city, p)).flatMap((c) => c.r))));
+  const ids = new Set(), grid = await readFile(env, city + "/grid.txt"), books = {};
+  for (const [a, b] of pairs) {
+    const x = routesNear(grid, a), y = routesNear(grid, b);
     for (const u of x) if (y.has(u)) ids.add(u);
-  }));
-  const books = {};
-  await Promise.all([...new Set([...ids].map(bucket))].map(async (k) => (books[k] = "\n" + (await readFile(env, `${city}/r/${k}.txt`)))));
-  const rows = [...ids].map((u) => {
-    const text = books[bucket(u)], at = text.indexOf("\n" + u + "\t");
-    return at < 0 ? [] : JSON.parse(text.slice(at + u.length + 2, text.indexOf("\n", at + 1)));
-  });
+  }
+  await Promise.all([...new Set([...ids].map(bucket))].map(async (k) => (books[k] = await readFile(env, `${city}/r/${k}.txt`))));
+  const rows = [...ids].map((u) => JSON.parse(lineOf(books[bucket(u)], u) || "[]"));
   return rows.flat()
     .filter((x) => pairs.some(([a, b]) => x.t.some((s) => inBox(a, s[2], s[3])) && x.t.some((s) => inBox(b, s[2], s[3]))))
     .map((x) => ({ RouteUID: x.u, SubRouteUID: x.s, Direction: x.d, RouteName: { Zh_tw: x.n }, Stops: x.t.map((s, k) => ({ StopUID: s[0], ...asStop(s[1], s[2], s[3]), StopSequence: k + 1 })) }));

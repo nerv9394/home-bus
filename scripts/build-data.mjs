@@ -24,17 +24,19 @@ export function shapes(raw, uid) {
 // 所有站牌：同名、同位置的只留一筆
 export const places = (raw) => [...new Map(raw.stops.filter((s) => +s.latitude > 0).map((s) => [s.nameZh + (+s.latitude).toFixed(4) + (+s.longitude).toFixed(4), [s.nameZh, +s.latitude, +s.longitude]])).values()];
 
-// 整理成檔案：t/格子（附近有哪些路線、站牌）、r/編號（路線站序）、stops.txt（站名搜尋）
+// 整理成檔案：grid.txt（每格經過的路線）、r/編號（路線站序）、stops.txt（全部站牌）
+// Cloudflare 免費版每次查詢最多讀 50 個檔案，所以檔案不能分太細
 export function pack(rows, spots) {
   const grid = new Map(), routes = new Map(), files = {};
-  const cell = (lat, lon) => grid.get(tile(lat, lon)) || grid.set(tile(lat, lon), { r: new Set(), s: [] }).get(tile(lat, lon));
   for (const x of rows) {
     if (!routes.has(x.u)) routes.set(x.u, []);
     routes.get(x.u).push(x);
-    for (const s of x.t) cell(s[2], s[3]).r.add(x.u);
+    for (const s of x.t) {
+      const k = tile(s[2], s[3]);
+      (grid.get(k) || grid.set(k, new Set()).get(k)).add(x.u);
+    }
   }
-  for (const s of spots) cell(s[1], s[2]).s.push(s);
-  for (const [k, c] of grid) files[`t/${k}.json`] = JSON.stringify({ r: [...c.r], s: c.s });
+  files["grid.txt"] = [...grid].map(([k, r]) => k + "\t" + [...r].join(",")).join("\n") + "\n";
   const b = {};
   for (const [u, x] of routes) (b[bucket(u)] ||= []).push(u + "\t" + JSON.stringify(x));
   for (const [k, l] of Object.entries(b)) files[`r/${k}.txt`] = l.join("\n") + "\n";
@@ -77,7 +79,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // 資料明顯不完整就中止部署，網站會繼續用上一版
     if (rows.length < 300 || spots.length < 3000) throw new Error(`${city} 資料不完整：${rows.length} 條、${spots.length} 站`);
     const files = pack(rows, spots), size = Object.values(files).reduce((a, x) => a + x.length, 0);
-    for (const d of ["t", "r"]) mkdirSync(`data/${city}/${d}`, { recursive: true });
+    mkdirSync(`data/${city}/r`, { recursive: true });
     for (const [k, v] of Object.entries(files)) writeFileSync(`data/${city}/${k}`, v);
     // 車種拿不到不影響班次，照樣部署
     const list = cars(await get(dir, "GetBusVehicleList", true).catch((e) => (console.warn(e.message), "")));
