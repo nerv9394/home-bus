@@ -1,0 +1,529 @@
+// 回家公車：Cloudflare Worker 後端。網頁在 page.js。
+// 需要的 Secrets：TDX_CLIENT_ID、TDX_CLIENT_SECRET。
+// 行程存在使用者自己的手機瀏覽器，不存在這裡。
+import { PAGE } from "./page.js";
+import { ICON180, ICON512 } from "./icons.js";
+
+const CITIES = ["NewTaipei", "Taipei"];
+const RADIUS = 600; // 走到站牌、下車後走路，各最多幾公尺（直線）
+const LIVE_SEC = 10; // 免金鑰到站資料：10 秒內用同一份
+const ETA_SEC = 30; // 備用的 TDX 到站資料：30 秒內用同一份，少用查詢次數
+const SHAPE_SEC = 7 * 24 * 3600; // 路線站點表快取一週
+const HOP_SEC = 60; // 車輛所在那一段路的假設行車時間
+const MAX_WAIT_SEC = 90 * 60;
+const MAX_ROUTES = 40;
+
+const TDX = "https://tdx.transportdata.tw";
+let token = { value: "", exp: 0 };
+const memo = new Map();
+
+class UserError extends Error {}
+
+async function getToken(env) {
+  if (token.value && Date.now() < token.exp) return token.value;
+  const r = await fetch(TDX + "/auth/realms/TDXConnect/protocol/openid-connect/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "client_credentials",
+      client_id: env.TDX_CLIENT_ID.trim(),
+      client_secret: env.TDX_CLIENT_SECRET.trim(),
+    }),
+  });
+  if (!r.ok) throw new UserError("TDX 登入失敗（" + r.status + "），請檢查金鑰");
+  const j = await r.json();
+  token = { value: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000 };
+  return token.value;
+}
+
+// 查 TDX，結果快取 ttl 秒
+async function tdx(path, filter, ttl, env) {
+  const q = new URLSearchParams({ $filter: filter, $top: "6000", $format: "JSON" });
+  const url = `${TDX}/api/basic/v2/Bus/${path}?${q}`;
+  const m = memo.get(url);
+  if (m && Date.now() < m.exp) return m.data;
+  const store = ttl >= 3600 && globalThis.caches && globalThis.caches.default;
+  const hit = store && (await store.match(url));
+  let data;
+  if (hit) data = await hit.json();
+  else {
+    const r = await fetch(url, { headers: { authorization: "Bearer " + (await getToken(env)) } });
+    if (r.status === 429) throw new UserError("查詢太頻繁，請等一分鐘再按更新");
+    if (!r.ok) throw new UserError("TDX 查詢失敗（" + path.split("/")[0] + " " + r.status + "）");
+    data = await r.json();
+    data.fetchedAt = Date.now(); // 實際查詢時間，倒數要從這裡算
+    if (store) await store.put(url, new Response(JSON.stringify(data), { headers: { "cache-control": "max-age=" + ttl } }));
+  }
+  if (memo.size > 40) memo.clear();
+  memo.set(url, { data, exp: Date.now() + ttl * 1000 });
+  return data;
+}
+
+// 到站時間：先用臺北市／新北市公開檔案（免金鑰、不限次數），拿不到才用 TDX
+// 檔案是全市資料，路線和站牌編號等於 TDX 的 UID 去掉前三碼
+const LIVE = { NewTaipei: "ntpcbus", Taipei: "blobbus" };
+async function liveEta(city, uids) {
+  const key = "live|" + city + "|" + uids.join(",");
+  const m = memo.get(key);
+  if (m && Date.now() < m.exp) return m.data;
+  const r = await fetch(`https://tcgbusfs.blob.core.windows.net/${LIVE[city]}/GetEstimateTime.gz`, { signal: AbortSignal.timeout(6000) });
+  if (!r.ok) throw new Error("live " + r.status);
+  const made = Date.parse(r.headers.get("last-modified"));
+  if (!(Date.now() - made < 180000)) throw new Error("live stale"); // 超過三分鐘沒更新就不用
+  const text = await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text();
+  const prefix = uids[0].slice(0, 3), want = uids.map((u) => u.slice(3)).join("|");
+  const data = [];
+  // 只挑需要的路線，不解析整份檔案，省運算時間
+  for (const x of text.matchAll(new RegExp(`"RouteID":"?(${want})"?,"StopID":"?(\\d+)"?,"EstimateTime":"?(-?\\d+)"?,"GoBack":"?(\\d)`, "g"))) {
+    const sec = +x[3];
+    const e = { RouteUID: prefix + x[1], StopUID: prefix + x[2], StopStatus: sec < 0 ? -sec : x[4] === "2" ? 1 : 0 }; // GoBack 2＝還沒發車
+    if (sec >= 0) e.EstimateTime = sec;
+    data.push(e);
+  }
+  if (!data.length) throw new Error("live empty");
+  data.fetchedAt = Math.min(Date.now(), made);
+  if (memo.size > 40) memo.clear();
+  memo.set(key, { data, exp: Date.now() + LIVE_SEC * 1000 });
+  return data;
+}
+// 車輛的 GPS 位置（免金鑰）；拿不到就不顯示車輛資訊，不影響到站時間
+async function getEvents(city) {
+  const key = "events|" + city, m = memo.get(key);
+  if (m && Date.now() < m.exp) return m.data;
+  try {
+    const r = await fetch(`https://tcgbusfs.blob.core.windows.net/${LIVE[city]}/GetBusData.gz`, { signal: AbortSignal.timeout(5000) });
+    if (!r.ok) throw new Error("events " + r.status);
+    const data = JSON.parse((await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text()).replace(/^\uFEFF/, "")).BusInfo || [];
+    memo.set(key, { data, exp: Date.now() + LIVE_SEC * 1000 });
+    return data;
+  } catch (e) {
+    console.warn(String(e));
+    return [];
+  }
+}
+// 車牌 → 車種。size：1 大型、2 中型、3 小型；low：低地板；ramp：有斜坡或升降設備。一週查一次
+async function getFleet(city, env) {
+  const key = "https://home-bus.cache/fleet/v1/" + city, m = memo.get(key);
+  if (m && Date.now() < m.exp) return m.data;
+  const store = globalThis.caches && globalThis.caches.default;
+  let data = null;
+  try {
+    const hit = store && (await store.match(key));
+    if (hit) data = await hit.json();
+    else {
+      const r = await fetch(`${TDX}/api/basic/v2/Bus/Vehicle/City/${city}?$top=9000&$format=JSON`, { headers: { authorization: "Bearer " + (await getToken(env)) } });
+      if (!r.ok) throw new Error("fleet " + r.status);
+      data = {};
+      for (const v of await r.json()) data[v.PlateNumb] = { size: v.VehicleClass, low: v.IsLowFloor ? 1 : 0, ramp: v.HasLiftOrRamp ? 1 : 0 };
+      if (store) await store.put(key, new Response(JSON.stringify(data), { headers: { "cache-control": "max-age=" + SHAPE_SEC } }));
+    }
+  } catch (e) {
+    console.warn(String(e));
+  }
+  memo.set(key, { data: data || {}, exp: Date.now() + (data ? SHAPE_SEC * 1000 : 60000) });
+  return data || {};
+}
+async function getEta(city, uids, env) {
+  try {
+    return await liveEta(city, uids);
+  } catch (e) {
+    console.warn("改用 TDX：", city, String(e));
+    return tdx("EstimatedTimeOfArrival/City/" + city, uids.map((x) => `RouteUID eq '${x}'`).join(" or "), ETA_SEC, env);
+  }
+}
+
+const name = (x) => (x && x.Zh_tw) || "";
+const live = (s) => typeof s.EstimateTime === "number" && s.EstimateTime >= 0;
+const pos = (s) => s.StopPosition && { lat: s.StopPosition.PositionLat, lon: s.StopPosition.PositionLon };
+const walkMin = (m) => (m < 60 ? 0 : Math.max(1, Math.round((m * 1.3) / 75))); // 實際路程約直線 1.3 倍，每分鐘 75 公尺
+
+export function meters(a, b) {
+  const y = (a.lat - b.lat) * 111320;
+  const x = (a.lon - b.lon) * 111320 * Math.cos((a.lat * Math.PI) / 180);
+  return Math.hypot(x, y);
+}
+
+// 找上車站 i、下車站 j（i 在 j 之前），走路總距離最短；不順路回傳 null
+// fromOnly / toOnly：使用者勾選的站名，有給就只能在這些站上、下車
+export function findEnds(stops, from, to, r = RADIUS, fromOnly, toOnly) {
+  let best = null, board = null;
+  stops.forEach((s, k) => {
+    const p = pos(s), n = name(s.StopName);
+    if (!p) return;
+    const dt = meters(p, to);
+    if (board && dt <= RADIUS && (!toOnly || toOnly.includes(n)) && (!best || board.d + dt < best.fromM + best.toM))
+      best = { i: board.k, j: k, fromM: board.d, toM: dt };
+    const df = meters(p, from);
+    if (df <= r && (!fromOnly || fromOnly.includes(n)) && (!board || df < board.d)) board = { k, d: df };
+  });
+  if (!best) return null;
+  best.boards = [{ k: best.i, d: best.fromM }];
+  // 勾選多站時，同一班車停的每個勾選站都列出來比較
+  if (fromOnly)
+    stops.slice(0, best.j).forEach((s, k) => {
+      const p = pos(s), n = name(s.StopName);
+      if (!p || !fromOnly.includes(n) || best.boards.some((b) => name(stops[b.k].StopName) === n)) return;
+      const d = meters(p, from);
+      if (d <= r) best.boards.push({ k, d });
+    });
+  return best;
+}
+
+// 一條路線單一方向的各站（已照站序排好）→ 會到上車站的每一班車
+export function busesAt(stops, i, j) {
+  // 車程：累加相鄰站的時間差；遇到另一輛車（時間變小）就用假設值
+  let ride = 0;
+  for (let k = i; k < j; k++) {
+    const d = live(stops[k]) && live(stops[k + 1]) ? stops[k + 1].EstimateTime - stops[k].EstimateTime : -1;
+    ride += d >= 0 ? d : HOP_SEC;
+  }
+  const s = stops[i];
+  const out = [];
+  const add = (sec, kind) => {
+    if (sec > MAX_WAIT_SEC || out.some((b) => Math.abs(b.sec - sec) < 90)) return;
+    out.push({ sec: Math.round(sec), kind, ride });
+    return out[out.length - 1];
+  };
+  if (live(s)) {
+    // st：這班車還沒到的第一站，車子大約就在它前一站
+    let cur1 = add(s.EstimateTime, s.StopStatus === 1 ? "sched" : "live");
+    for (const e of s.Estimates || []) if (typeof e.EstimateTime === "number") add(e.EstimateTime, "live");
+    // 往上游找後面的車：到站時間突然變大的地方，就是前一輛車的位置
+    let toHere = 0;
+    for (let k = i; k > 0; k--) {
+      const cur = stops[k], up = stops[k - 1];
+      if (!live(cur) || !live(up)) break;
+      const d = cur.EstimateTime - up.EstimateTime;
+      if (d >= 0) toHere += d;
+      else {
+        toHere += HOP_SEC;
+        // 小幅倒退多半是誤差，不當成另一輛車
+        if (-d >= 120) {
+          if (cur1) cur1.st = k;
+          cur1 = add(up.EstimateTime + toHere, up.StopStatus === 1 ? "sched" : "est");
+        }
+      }
+    }
+    if (cur1 && !cur1.st && i > 0) cur1.st = 1; // 前面沒有別的車，這班還在起站附近
+  } else if (s.NextBusTime) {
+    const sec = (Date.parse(s.NextBusTime) - Date.now()) / 1000;
+    if (sec >= 0) add(sec, "sched");
+  }
+  return out;
+}
+
+// 路線站點表 → 可以從 from 直達 to 的路線
+export function direct(shapeRows, from, to, r0, fromOnly, toOnly) {
+  const out = [];
+  for (const r of shapeRows) {
+    const stops = r.Stops.slice().sort((a, b) => a.StopSequence - b.StopSequence);
+    const e = findEnds(stops, from, to, r0, fromOnly, toOnly);
+    if (e) out.push({ ...e, stops, uid: r.RouteUID, sub: r.SubRouteUID, dir: r.Direction, route: name(r.RouteName) });
+  }
+  return out.sort((a, b) => a.fromM + a.toM - b.fromM - b.toM);
+}
+
+// 找出這班車是哪一輛：用 GPS 找最近的站，要在推算位置附近，而且還沒被其他班次用掉
+function findBus(stops, st, k, events, used) {
+  let best = null;
+  for (const v of events) {
+    if (used.has(v.BusID)) continue;
+    const at = { lat: +v.Latitude, lon: +v.Longitude };
+    // 先找這輛車最近的站（站間較遠時容許差 700 公尺）
+    let here = null;
+    for (let idx = Math.max(0, st - 5); idx <= Math.min(k, st + 3); idx++) {
+      const p = pos(stops[idx]), m = p ? meters(p, at) : Infinity;
+      if (m <= 700 && (!here || m < here.m)) here = { idx, m };
+    }
+    if (!here) continue;
+    // 再選站序最接近推算位置的車
+    const off = Math.abs(here.idx - (st - 1));
+    if (!best || off < best.off || (off === best.off && here.m < best.m)) best = { ...here, off, v, at };
+  }
+  if (!best) return undefined;
+  used.add(best.v.BusID);
+  const b = pos(stops[k]);
+  return { plate: best.v.BusID, car: String(best.v.CarType), at: name(stops[best.idx].StopName), left: k - best.idx,
+    lat: best.at.lat, lon: best.at.lon, blat: b && b.lat, blon: b && b.lon };
+}
+
+export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) {
+  const eta = new Map();
+  for (const e of etaRows) eta.set([e.RouteUID, e.StopUID].join("|"), e);
+  const buses = [], routes = {}, stopList = [];
+  for (const l of lines) {
+    const stops = l.stops.map((s) => ({ ...s, ...(eta.get([l.uid, s.StopUID].join("|")) || {}) }));
+    const status = stops[l.i].StopStatus;
+    routes[l.route] = routes[l.route] || { route: l.route, ended: true, off: true };
+    if (status !== 3 && status !== 4) routes[l.route].ended = false; // 3＝末班已過，4＝今日未營運
+    if (status !== 4) routes[l.route].off = false;
+    const subs = new Set(lines.filter((x) => x.uid === l.uid && x.sub).map((x) => x.sub.slice(3)));
+    const mine = events.filter((v) => subs.has(String(v.RouteID)) && v.DutyStatus !== "2" && String(v.GoBack) === String(l.dir));
+    const typeOf = (plate, car) => fleet[plate] || (String(car) === "1" ? { low: 1 } : undefined);
+    // 認不出是哪一輛（例如還在反方向）時：路上這條線的車全都同一種，才標車種
+    const all = events.filter((v) => subs.has(String(v.RouteID)) && v.DutyStatus !== "2").map((v) => typeOf(v.BusID, v.CarType));
+    const same = all.length && all.every((t) => t && t.low === all[0].low) ? { low: all[0].low, size: all.every((t) => t.size === all[0].size) ? all[0].size : undefined, ramp: all.every((t) => t.ramp) ? 1 : undefined } : undefined;
+    l.boards.forEach(({ k, d }, n) => {
+      const used = new Set();
+      const board = name(l.stops[k].StopName);
+      if (!stopList.some((x) => x.board === board && x.route === l.route)) stopList.push({ board, route: l.route, walk: walkMin(d) });
+      for (const b of busesAt(stops, k, l.j)) {
+        // 附屬路線和跨縣市資料會重複，同號同站且時間相近就只留一筆
+        const bus = b.kind === "sched" || !b.st ? undefined : findBus(stops, b.st, k, mine, used);
+        if (bus) bus.type = typeOf(bus.plate, bus.car);
+        const type = (bus && bus.type) || (b.kind === "sched" ? undefined : same);
+        const dup = buses.find((x) => x.route === l.route && x.board === board && Math.abs(x.sec - b.sec) < 90);
+        if (dup) {
+          if (!dup.bus) dup.bus = bus;
+          if (!dup.type) dup.type = type;
+          continue;
+        }
+        buses.push({
+          sec: b.sec, kind: b.kind, ride: b.ride, bus, type, route: l.route, at: now + b.sec * 1000, alt: n > 0, // alt：同一班車的另一個上車站
+          board, walk: walkMin(d), alight: name(l.stops[l.j].StopName), walk2: walkMin(l.toM),
+        });
+      }
+    });
+  }
+  return { buses: buses.sort((a, b) => a.at - b.at), routes: Object.values(routes), stops: stopList };
+}
+
+// 使用者勾選的站名
+const names = (a) => (Array.isArray(a) && a.length ? a.slice(0, 12).map((x) => String(x).slice(0, 40)) : undefined);
+const point = (p) => {
+  const lat = Number(p && p.lat), lon = Number(p && p.lon);
+  if (!(lat > 21 && lat < 26.5 && lon > 118 && lon < 123)) throw new UserError("位置不正確");
+  return { lat, lon };
+};
+// 站牌範圍：座標先取到約 100 公尺，方便快取，也不把精確位置送給 TDX
+const near = (p, v) => {
+  const a = Math.round(p.lat * 1000) / 1000, o = Math.round(p.lon * 1000) / 1000;
+  const L = `${v}/StopPosition/PositionLat`, O = `${v}/StopPosition/PositionLon`;
+  const f = (n) => n.toFixed(3);
+  return `Stops/any(${v}:${L} ge ${f(a - 0.006)} and ${L} le ${f(a + 0.006)} and ${O} ge ${f(o - 0.007)} and ${O} le ${f(o + 0.007)})`;
+};
+
+// 一次算多條行程：固定上車點的合成一次站點查詢，所有路線合成一次到站查詢
+async function apiPlan(body, env) {
+  const trips = (Array.isArray(body.trips) ? body.trips : []).slice(0, 6).map((t) => ({
+    from: point(t.from), to: point(t.to), here: !!t.here,
+    fromOnly: names(t.from.only), toOnly: names(t.to.only),
+    r: Math.min(RADIUS, Math.max(100, Number(t.r) || RADIUS)), // 走到上車站的上限
+  }));
+  if (!trips.length) throw new UserError("沒有行程");
+  for (const t of trips) t.near = meters(t.from, t.to) < 300;
+  // 現在位置一直在變，分開查，才不會連累固定行程的快取
+  const parts = [trips.filter((t) => !t.here && !t.near), trips.filter((t) => t.here && !t.near)].filter((g) => g.length);
+  for (const g of parts) {
+    // 排序讓同一組行程不論先後都用同一份快取
+    const filter = g.map((t) => "(" + near(t.from, "a") + " and " + near(t.to, "b") + ")").sort().join(" or ");
+    const rows = await Promise.all(CITIES.map((c) => tdx("StopOfRoute/City/" + c, filter, SHAPE_SEC, env)));
+    for (const t of g) {
+      const seen = new Set();
+      // 兩縣市都有的路線，只用第一個
+      t.lines = rows.flatMap((r, k) => {
+        const l = direct(r, t.from, t.to, t.r, t.fromOnly, t.toOnly).filter((x) => !seen.has(x.route));
+        l.forEach((x) => (x.city = CITIES[k]));
+        l.forEach((x) => seen.add(x.route));
+        return l;
+      });
+      // 附近有直達、但不停勾選車站的路線，提醒使用者
+      if (t.fromOnly || t.toOnly)
+        t.skipped = [...new Set(rows.flatMap((r) => direct(r, t.from, t.to)).map((l) => l.route))].filter((x) => !seen.has(x));
+    }
+  }
+  const etas = await Promise.all(
+    CITIES.map((c) => {
+      const uids = [...new Set(trips.flatMap((t) => (t.lines || []).filter((l) => l.city === c).map((l) => l.uid)))].sort().slice(0, MAX_ROUTES);
+      return uids.length ? getEta(c, uids, env) : [];
+    })
+  );
+  const used = CITIES.filter((c) => trips.some((t) => (t.lines || []).some((l) => l.city === c)));
+  const events = (await Promise.all(used.map(getEvents))).flat();
+  const fleet = Object.assign({}, ...(await Promise.all(used.map((c) => getFleet(c, env)))));
+  const eta = etas.flat(), updated = Math.min(Date.now(), ...etas.map((e) => e.fetchedAt || Infinity));
+  return { results: trips.map((t) => (t.near ? { near: true, buses: [], routes: [], stops: [], updated } : { ...plan(t.lines, eta, updated, events, fleet), skipped: t.skipped || [], updated })) };
+}
+
+// 給 iPhone 小工具用的精簡版：GET /api/next?t=緯度,經度,緯度,經度,走路上限;…（只放站牌座標）
+async function apiNext(url, env) {
+  const trips = (url.searchParams.get("t") || "").split(";").slice(0, 3).map((x) => {
+    const n = x.split(",").map(Number);
+    return { from: { lat: n[0], lon: n[1] }, to: { lat: n[2], lon: n[3] }, r: n[4] };
+  });
+  const { results } = await apiPlan({ trips }, env);
+  return {
+    trips: results.map((p) => ({
+      updated: p.updated,
+      buses: p.buses.filter((b) => !b.alt).sort((a, b) => a.at - b.at).slice(0, 12).map((b) => ({
+        route: b.route, at: b.at, kind: b.kind, board: b.board, walk: b.walk, arrive: b.at + b.ride * 1000, low: b.type ? b.type.low : null, ramp: b.type && b.type.ramp ? 1 : 0,
+      })),
+    })),
+  };
+}
+
+export function groupStops(rows) {
+  const out = [];
+  for (const s of rows) {
+    const p = pos(s), n = name(s.StopName);
+    if (!p) continue;
+    const g = out.find((x) => x.name === n && meters(x, p) < 400);
+    if (g) {
+      g.lat += (p.lat - g.lat) / ++g.n;
+      g.lon += (p.lon - g.lon) / g.n;
+    } else out.push({ name: n, lat: p.lat, lon: p.lon, n: 1, addr: s.StopAddress || "" });
+  }
+  return out.sort((a, b) => a.name.length - b.name.length || b.n - a.n).slice(0, 20);
+}
+
+// 從文字或 Google Maps 網址找座標。place 的 !3d!4d 是地點本身，@ 只是畫面中心，所以排後面
+export function coords(text) {
+  let s = String(text);
+  try { s = decodeURIComponent(s); } catch {}
+  const N = "(-?\\d{1,3}\\.\\d{3,})";
+  for (const re of [`!3d${N}!4d${N}`, `[?&](?:q|query|ll|destination)=(?:loc:)?${N},[\\s+]*${N}`, `/(?:search|place|dir)/${N},[\\s+]*${N}`, `@${N},${N}`, `^\\s*\\(?${N}\\s*[,，]\\s*${N}\\)?\\s*$`]) {
+    const m = s.match(new RegExp(re));
+    if (m) return { lat: +m[1], lon: +m[2] };
+  }
+  return null;
+}
+const MAP_HOSTS = ["maps.app.goo.gl", "goo.gl", "google.com", "www.google.com", "maps.google.com", "www.google.com.tw", "maps.google.com.tw"];
+async function fromMapLink(text) {
+  let url = text;
+  for (let i = 0; i < 4; i++) {
+    const c = coords(url);
+    if (c) return c;
+    let u;
+    try { u = new URL(url); } catch { break; }
+    if (u.protocol !== "https:" || !MAP_HOSTS.includes(u.hostname)) break; // 只連 Google 地圖
+    const next = (await fetch(u, { redirect: "manual" })).headers.get("location");
+    if (!next) break;
+    url = new URL(next, u).href;
+  }
+  throw new UserError("這個連結讀不到位置。可以在 Google Maps 長按地圖放圖釘，複製座標貼上");
+}
+
+async function apiStops(body, env) {
+  const raw = String(body.q || "").trim().slice(0, 3000);
+  const link = raw.match(/https?:\/\/\S+/);
+  const at = link ? await fromMapLink(link[0].replace(/^http:/, "https:")) : coords(raw);
+  if (at) return { stops: [{ name: "地圖位置", ...point(at), addr: at.lat.toFixed(5) + ", " + at.lon.toFixed(5) }] };
+  const q = String(body.q || "").trim().replace(/[^\p{L}\p{N}()（）.\-]/gu, "").slice(0, 20);
+  if (q.length < 2) throw new UserError("請輸入至少兩個字");
+  const findStops = async () => {
+    for (const c of CITIES) {
+      const stops = groupStops(await tdx("Stop/City/" + c, `contains(StopName/Zh_tw,'${q}')`, SHAPE_SEC, env)).slice(0, 8);
+      if (stops.length) return stops;
+    }
+    return [];
+  };
+  // 其中一邊失敗時，仍顯示另一邊的結果
+  const [a, b] = await Promise.allSettled([findStops(), findPlaces(raw.slice(0, 60), env)]);
+  if (a.status === "rejected" && !(b.value || []).length) throw a.reason;
+  return { stops: a.value || [], places: b.value || [] };
+}
+
+// 地點搜尋：OpenStreetMap Nominatim，限大台北
+// 網址和 User-Agent 由環境變數決定，留空就不用。規定見 NOTICE.md
+let lastPlace = 0;
+async function findPlaces(q, env) {
+  if (!env.GEOCODER_URL || !env.GEOCODER_UA) return [];
+  const url = env.GEOCODER_URL + "?" + new URLSearchParams({
+    q, format: "jsonv2", limit: "6", countrycodes: "tw", "accept-language": "zh-TW", viewbox: "121.2,25.3,121.9,24.7", bounded: "1",
+  });
+  const store = globalThis.caches && globalThis.caches.default;
+  const hit = store && (await store.match(url));
+  let rows;
+  if (hit) rows = await hit.json();
+  else {
+    // 每秒最多 1 次：排隊等前一次
+    const at = Math.max(Date.now(), lastPlace + 1100);
+    lastPlace = at;
+    if (at - Date.now() > 4000) throw new Error("places busy");
+    if (at > Date.now()) await new Promise((ok) => setTimeout(ok, at - Date.now()));
+    const r = await fetch(url, { headers: { "user-agent": env.GEOCODER_UA }, signal: AbortSignal.timeout(6000) });
+    if (!r.ok) throw new Error("places " + r.status);
+    rows = await r.json();
+    if (store) await store.put(url, new Response(JSON.stringify(rows), { headers: { "cache-control": "max-age=604800" } }));
+  }
+  return rows.map((x) => ({
+    name: x.name || String(x.display_name).split(",")[0], lat: +x.lat, lon: +x.lon,
+    addr: String(x.display_name).split(",").slice(1, 5).map((s) => s.trim()).join("・"),
+  }));
+}
+
+// 某個位置附近的公車站，由近到遠。
+// 已知另一端（other）時，只列有直達車的站，並附上會停的路線
+async function apiNear(body, env) {
+  const p = point(body);
+  // 樹林、板橋、土城只查新北就夠，省查詢次數
+  const cities = p.lon < 121.49 ? ["NewTaipei"] : CITIES;
+  const best = new Map();
+  const add = (s, route) => {
+    const q = pos(s), n = name(s.StopName);
+    if (!q) return;
+    const d = meters(p, q);
+    if (d > RADIUS) return;
+    const x = best.get(n) || best.set(n, { name: n, lat: q.lat, lon: q.lon, d, routes: [] }).get(n);
+    if (d < x.d) Object.assign(x, { d, lat: q.lat, lon: q.lon });
+    if (route && !x.routes.includes(route)) x.routes.push(route);
+  };
+  if (body.other) {
+    const o = point(body.other), only = names(body.other.only), board = body.kind !== "to";
+    const [from, to] = board ? [p, o] : [o, p];
+    const filter = near(from, "a") + " and " + near(to, "b");
+    const rows = (await Promise.all(cities.map((c) => tdx("StopOfRoute/City/" + c, filter, SHAPE_SEC, env)))).flat();
+    for (const r of rows) {
+      const stops = r.Stops.slice().sort((a, b) => a.StopSequence - b.StopSequence);
+      const ok = (s) => { const q = pos(s); return q && meters(q, o) <= RADIUS && (!only || only.includes(name(s.StopName))); };
+      const at = stops.map(ok), first = at.indexOf(true), last = at.lastIndexOf(true);
+      if (first < 0) continue;
+      stops.forEach((s, k) => { if (board ? k < last : k > first) add(s, name(r.RouteName)); });
+    }
+  } else {
+    const a = Math.round(p.lat * 1000) / 1000, o = Math.round(p.lon * 1000) / 1000, f = (n) => n.toFixed(3);
+    const L = "StopPosition/PositionLat", O = "StopPosition/PositionLon";
+    const filter = `${L} ge ${f(a - 0.006)} and ${L} le ${f(a + 0.006)} and ${O} ge ${f(o - 0.007)} and ${O} le ${f(o + 0.007)}`;
+    for (const c of cities) for (const s of await tdx("Stop/City/" + c, filter, SHAPE_SEC, env)) add(s);
+  }
+  return {
+    direct: !!body.other,
+    stops: [...best.values()].sort((x, y) => x.d - y.d).slice(0, 12).map(({ d, ...s }) => ({ ...s, m: Math.round(d), walk: walkMin(d) })),
+  };
+}
+
+const MANIFEST = {
+  name: "回家公車", short_name: "回家公車", lang: "zh-Hant", start_url: "/", scope: "/", display: "standalone",
+  background_color: "#f4f5f2", theme_color: "#f4f5f2",
+  icons: [{ src: "/icon-180.png", sizes: "180x180", type: "image/png" }, { src: "/icon-512.png", sizes: "512x512", type: "image/png" }],
+};
+const png = (b64) => new Response(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), { headers: { "content-type": "image/png", "cache-control": "max-age=604800" } });
+const FILES = {
+  "/manifest.webmanifest": () => new Response(JSON.stringify(MANIFEST), { headers: { "content-type": "application/manifest+json" } }),
+  "/icon-180.png": () => png(ICON180),
+  "/icon-512.png": () => png(ICON512),
+};
+
+const ROUTES = { "/api/plan": apiPlan, "/api/stops": apiStops, "/api/near": apiNear };
+
+export default {
+  async fetch(req, env) {
+    const path = new URL(req.url).pathname;
+    if (FILES[path]) return FILES[path]();
+    const h = ROUTES[path];
+    const next = path === "/api/next" && req.method === "GET";
+    if (!h && !next) return new Response(PAGE, { headers: { "content-type": "text/html;charset=utf-8" } });
+    if (!next && req.method !== "POST") return new Response("POST only", { status: 405 });
+    let body, status = 200;
+    try {
+      const missing = ["TDX_CLIENT_ID", "TDX_CLIENT_SECRET"].filter((k) => !env[k]);
+      if (missing.length) throw new UserError("還缺少設定：" + missing.join("、"));
+      body = next ? await apiNext(new URL(req.url), env) : await h(await req.json(), env);
+    } catch (e) {
+      if (!(e instanceof UserError)) console.error(e);
+      body = { error: e instanceof UserError ? e.message : "伺服器出錯，請稍後再試" };
+      status = 502;
+    }
+    return Response.json(body, { status, headers: { "cache-control": "no-store" } });
+  },
+};

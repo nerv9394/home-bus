@@ -1,0 +1,13 @@
+name = "home-bus"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+
+# 部署前同步 TDX 金鑰（見 scripts/sync-secrets.mjs）
+[build]
+command = "node scripts/sync-secrets.mjs"
+
+# 地點搜尋。規定見 NOTICE.md；留空就是關閉
+# Fork 後請先看規定，再把 GEOCODER_UA 換成自己的；不用就把兩項都留空
+[vars]
+GEOCODER_URL = "https://nominatim.openstreetmap.org/search"
+GEOCODER_UA = "home-bus/1.0 (+https://github.com/nerv9394)"
