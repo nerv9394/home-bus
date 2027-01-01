@@ -193,8 +193,8 @@ var SLOW={kid:1.5,old:1.5};
 function pace(){var s=S.slow||{};return Math.max(1,s.kid?SLOW.kid:1,s.old?SLOW.old:1)}
 function wk(m){return m?Math.max(1,Math.round(m*pace())):0}
 function footMin(m){return m*1.3/75*pace()}
-// 下樓時間：每條行程各自設定；走路去上車站，或還沒定位時才算
-function downMin(t){return !t.down||mode!=='auto'||(arrive&&arrive.mine)||(arrive&&arrive.known&&arrive.how!=='walk')?0:t.down}
+// 下樓時間：每條行程各自設定；走路、捷運、開車都算，已在捷運上或站牌就不算
+function downMin(t){return !t.down||mode!=='auto'||(arrive&&arrive.mine)?0:t.down}
 // 轉車時間：捷運下車走到站牌，每條行程各自設定
 function swapMin(to){var t=S.trips.filter(function(x){return x.from===to})[0];return t&&t.swap!=null?t.swap:EXIT}
 function station(p,max){var b=-1,d=max;BL.forEach(function(s,i){var m=dist(p,s);if(m<=d){d=m;b=i}});return b}
@@ -544,7 +544,7 @@ function drawArrive(t){
   var off=(down?'・下樓 '+down+' 分鐘':'')+(who?'・和'+who+'走':'')+(t.off.length?'・已關 '+t.off.join('、'):'');
   ['kid','old'].forEach(function(k){$(k).setAttribute('aria-pressed',!!s[k]);$(k).className=s[k]?'on':''});
   $('down').textContent=(t.down||0)+' 分鐘';$('dless').disabled=!t.down;$('dmore').disabled=t.down>=20;
-  $('downnote').textContent=t.down&&!down?(arrive.mine?'你已自己改時間，這次不加':mode==='here'?'已在站牌，這次不加':'這次不是走路去，不加'):'走路去上車站時加';
+  $('downnote').textContent=t.down&&!down?(arrive.mine?'你已自己改時間，這次不加':mode==='here'?'已在站牌，這次不加':'已在捷運上，這次不加'):'走路、捷運、開車都會加';
   var sw=t.from?swapMin(t.from):0;$('swaprow').hidden=!t.from||station(t.from,500)<0;$('swap').textContent=sw+' 分鐘';$('sless').disabled=sw<=0;$('smore').disabled=sw>=20;
   $('optsum').textContent=(!t.from?hm(shown())+' 出發':arrive.mine?hm(shown())+' 到上車站（已改）':mode==='here'?'已在上車站':arrive.known?(arrive.min?WAY[arrive.how]+'約 '+arrive.min+' 分鐘，'+hm(shown())+' 到上車站':'你在上車站附近'):info?'等待定位':'還不知道你在哪，點這裡設定')+off;
   $('atlabel').textContent=t.from?(arrive.mine?'到站時間（已改）':down&&!arrive.min?'下樓後出發時間':arrive.known?'預計到站時間':'到站時間（未定位）'):'出發時間';
