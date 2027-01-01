@@ -309,6 +309,11 @@ export function direct(shapeRows, from, to, r0, fromOnly, toOnly) {
     const e = findEnds(stops, from, to, r0, fromOnly, toOnly);
     if (e) out.push({ ...e, stops, uid: r.RouteUID, sub: r.SubRouteUID, dir: r.Direction, route: name(r.RouteName) });
   }
+  // 同一條附屬路線的對向，用來找還沒折返的車
+  for (const l of out) {
+    const o = shapeRows.find((r) => r.SubRouteUID === l.sub && r.RouteUID === l.uid && r.Direction === 1 - l.dir);
+    if (o) l.opp = o.Stops.slice().sort((a, b) => a.StopSequence - b.StopSequence);
+  }
   return out.sort((a, b) => a.fromM + a.toM - b.fromM - b.toM);
 }
 
@@ -331,11 +336,29 @@ function findBus(stops, st, k, events, used) {
     if (!best || off < best.off || (off === best.off && here.m < best.m)) best = { ...here, off, v, at };
   }
   if (!best) return undefined;
-  used.add(best.v.BusID);
-  const b = pos(stops[k]);
-  return { t: String(best.v.DataTime || "").slice(11, 16), plate: best.v.BusID, car: String(best.v.CarType), at: name(stops[best.idx].StopName), left: k - best.idx,
-    lat: best.at.lat, lon: best.at.lon, blat: b && b.lat, blon: b && b.lon };
+  return place(best, stops, k, k - best.idx, used);
 }
+function place({ v, at, idx }, on, k, left, used, stops = on) {
+  used.add(v.BusID);
+  const b = pos(stops[k]);
+  return { t: String(v.DataTime || "").slice(11, 16), plate: v.BusID, car: String(v.CarType), at: name(on[idx].StopName), idx, left, lat: at.lat, lon: at.lon, blat: b && b.lat, blon: b && b.lon };
+}
+// 這班車還在對向、還沒折返：取對向最接近終點、而且時間合理的那輛
+function findBack(stops, k, opp, events, used, sec) {
+  let best = null;
+  for (const v of events) {
+    if (used.has(v.BusID)) continue;
+    const at = { lat: +v.Latitude, lon: +v.Longitude };
+    let idx = -1, m = 700;
+    opp.forEach((s, n) => { const p = pos(s), x = p ? meters(p, at) : Infinity; if (x < m) { m = x; idx = n; } });
+    if (idx < 0) continue;
+    const left = opp.length - 1 - idx + k;
+    if (left * 25 > sec + 120) continue; // 剩這點時間開不完，就是別的車
+    if (!best || idx > best.idx) best = { v, at, idx, left };
+  }
+  return best ? { ...place(best, opp, k, best.left, used, stops), back: true } : undefined;
+}
+const line = (stops) => stops.map(pos).filter(Boolean).map((p) => [+p.lat.toFixed(5), +p.lon.toFixed(5)]);
 
 // 沒有車籍資料時，照公車網的做法用車種判斷：0 一般、1 低地板（算無障礙）
 const CAR = { 0: undefined, 1: { low: 1, chair: 1 } };
@@ -351,6 +374,7 @@ export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) 
     if (status !== 4) routes[l.route].off = false;
     const subs = new Set(lines.filter((x) => x.uid === l.uid && x.sub).map((x) => x.sub.slice(3)));
     const mine = events.filter((v) => subs.has(String(v.RouteID)) && v.DutyStatus !== "2" && String(v.GoBack) === String(l.dir));
+    const back = l.opp ? events.filter((v) => subs.has(String(v.RouteID)) && v.DutyStatus !== "2" && String(v.GoBack) === String(1 - l.dir)) : [];
     const typeOf = (plate, car) => fleet[plate] || CAR[car];
     // 認不出是哪一輛（例如還在反方向）時：路上這條線的車全都同一種，才標車種
     const all = events.filter((v) => subs.has(String(v.RouteID)) && v.DutyStatus !== "2").map((v) => typeOf(v.BusID, v.CarType));
@@ -361,8 +385,18 @@ export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) 
       if (!stopList.some((x) => x.board === board && x.route === l.route)) stopList.push({ board, route: l.route, walk: walkMin(d) });
       for (const b of busesAt(stops, k, l.j)) {
         // 附屬路線和跨縣市資料會重複，同號同站且時間相近就只留一筆
-        const bus = b.kind === "sched" || !b.st ? undefined : findBus(stops, b.st, k, mine, used);
-        if (bus) bus.type = typeOf(bus.plate, bus.car);
+        let bus;
+        if (b.kind !== "sched") {
+          bus = findBus(stops, b.st || 1, k, mine, used);
+          // 前面沒有別的車、本方向也找不到：車可能還在對向
+          if (!bus && (b.st || 1) === 1 && l.opp) bus = findBack(stops, k, l.opp, back, used, b.sec);
+        }
+        if (bus) {
+          bus.type = typeOf(bus.plate, bus.car);
+          // 地圖上的路線：車 → 你的站 → 下車站
+          bus.path = line([...(bus.back ? [...l.opp.slice(bus.idx), ...stops.slice(0, k)] : stops.slice(bus.idx, k)), ...stops.slice(k, l.j + 1)]);
+          bus.ride = line(stops.slice(k, l.j + 1)).length;
+        }
         const type = (bus && bus.type) || (b.kind === "sched" ? undefined : same);
         const dup = buses.find((x) => x.route === l.route && x.board === board && Math.abs(x.sec - b.sec) < 90);
         if (dup) {

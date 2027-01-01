@@ -21,6 +21,14 @@ assert.deepEqual(vb.map((b) => b.bus && [b.bus.plate, b.bus.at, b.bus.left]), [[
 vb = plan(sl, ve, Date.now(), [ev({ BusID: "P1", Latitude: "25.088", GoBack: "1" })], { P1: { size: 1, low: 1 } }).buses; assert.deepEqual([vb[0].bus, vb[0].type.low], [undefined, 1]);
 vb = plan(sl, ve, Date.now(), [ev({ BusID: "P1", Latitude: "25.088", GoBack: "1" }), ev({ BusID: "P2", Latitude: "20", GoBack: "1" })], { P1: { low: 1 }, P2: { low: 0 } }).buses; assert.equal(vb[0].type, undefined); // 車種混雜就不標
 vb = plan(sl, ve, Date.now(), [ev({ BusID: "P1", Latitude: "25.088", GoBack: "1" }), ev({ BusID: "P2", Latitude: "20", GoBack: "1" })], { P1: { low: 1, ramp: 1 }, P2: { low: 1, ramp: 0 } }).buses; assert.deepEqual([vb[0].type.low, vb[0].type.ramp], [1, undefined]); // 不是每輛都有斜坡就不標輪椅
+{ // 車還在對向：標「對向」並給路線
+  const rev = { ...shape([...N].reverse(), [...LAT].reverse(), 1) }; rev.SubRouteUID = "NWT55"; rev.Stops = rev.Stops.map((s) => ({ ...s, StopUID: "R" + s.StopUID }));
+  const ll = direct([{ ...shape(N, LAT), SubRouteUID: "NWT55" }, rev], from, to), sub = ll[0].sub.slice(3);
+  assert.ok(ll[0].opp);
+  const all = ll[0].stops.map((s, i) => ({ RouteUID: ll[0].uid, StopUID: s.StopUID, EstimateTime: 900 + i * 60, StopStatus: 0 }));
+  const b = plan(ll, all, Date.now(), [{ BusID: "BK", RouteID: sub, GoBack: "1", DutyStatus: "1", CarType: "1", Latitude: "25.09", Longitude: "121.4" }], {}).buses[0];
+  assert.deepEqual([b.bus.plate, b.bus.back], ["BK", true]); assert.ok(b.bus.path.length > b.bus.ride && b.bus.ride >= 2);
+}
 const mixed = shape(N, LAT); mixed.Stops.reverse();
 assert.equal(go([mixed], etas(E1)).buses.length, 2); // 站點順序打亂
 assert.equal(go([shape([...N].reverse(), [...LAT].reverse(), 1)], etas(E1, 1)).routes.length, 0); // 反方向

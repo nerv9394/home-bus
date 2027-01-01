@@ -334,9 +334,9 @@ var openBus='',panel=null; // 展開中的班次；同一份資料重畫時沿�
 function busPanel(b){
   var key=openBus+'|'+data.updated;if(panel&&panel.key===key)return panel.el;
   var v=b.bus,d=el('div','wide panel');
-  d.appendChild(el('div','',(v.left?'在 '+v.at+' 附近，還有 '+v.left+' 站':'已經到你的站附近')+(v.t?'（'+v.t+' 的位置）':'')));
+  d.appendChild(el('div','',(v.back?'還在對向，'+v.at+' 附近，折返後再 '+v.left+' 站到':v.left?'在 '+v.at+' 附近，還有 '+v.left+' 站':b.at-data.updated>120000?'在 '+v.at+' 附近，等發車':'已經到你的站附近')+(v.t?'（'+v.t+' 的位置）':'')));
   d.appendChild(el('div','sub','車牌 '+v.plate+(v.type&&v.type.ramp!=null?(v.type.ramp?'・有斜坡或升降設備':'・沒有斜坡設備'):'')));
-  if(v.lat&&v.blat){miniMap(d,[{name:'公車',lat:v.lat,lon:v.lon,label:'車',on:function(){return true},tap:function(){}},{name:b.board,lat:v.blat,lon:v.blon,label:'站',tap:function(){}}]);d.appendChild(el('div','sub',hm(data.updated)+' 的位置，按「更新班次」會跟著動'))}
+  if(v.lat&&v.blat){miniMap(d,[{name:'公車',lat:v.lat,lon:v.lon,label:'車',on:function(){return true},tap:function(){}},{name:b.board,lat:v.blat,lon:v.blon,label:'站',tap:function(){}}].concat(v.path&&v.ride>1?[{name:b.alight,lat:v.path[v.path.length-1][0],lon:v.path[v.path.length-1][1],label:'下',tap:function(){}}]:[]),null,v);d.appendChild(el('div','sub','實線是車到你的站，虛線是你搭的路段。線是站牌相連，不是實際道路。按「更新班次」車會跟著動'))}
   panel={key:key,el:d};return d;
 }
 function drawStops(t,bs,ok,can){
@@ -453,14 +453,20 @@ function mapPick(start,done){
   },function(e){$('maperr').textContent=e.message});
 }
 // 清單上方的小地圖：編號對應清單，點編號等於點那一項。不能拖動，才不會卡住頁面捲動
-function miniMap(box,list,center){
+function miniMap(box,list,center,way){
   var m=el('div','mini');box.appendChild(m);var marks=[];
   function paint(){marks.forEach(function(k,i){var e=k.getElement();if(e)e.classList.toggle('on',!!(list[i].on&&list[i].on()))})}
   loadLeaf().then(function(){
     if(!m.isConnected)return;
     var M=L.map(m,{dragging:false,touchZoom:false,scrollWheelZoom:false,doubleClickZoom:false,boxZoom:false,keyboard:false,zoomControl:false,zoomSnap:0});tiles(M);
     var pts=list.map(function(x){return [x.lat,x.lon]});if(center)pts.push([center.lat,center.lon]);
-    M.fitBounds(pts,{padding:[20,20],maxZoom:17});
+    if(way&&way.path){
+      var cut=way.path.length-way.ride,go=[[way.lat,way.lon]].concat(way.path.slice(way.path.length-way.ride>0?1:0,cut+1)),ride=way.path.slice(cut);pts=pts.concat(way.path);
+      L.polyline(ride,{color:'#0b6b43',weight:4,opacity:.55,dashArray:'2 8',interactive:false}).addTo(M);
+      L.polyline(go,{color:'#0b6b43',weight:5,opacity:.85,interactive:false}).addTo(M);
+      way.path.forEach(function(q){L.circleMarker(q,{radius:3,color:'#0b6b43',weight:1.5,fillColor:'#fff',fillOpacity:1,interactive:false}).addTo(M)});
+    }
+    M.fitBounds(pts,{padding:[22,22],maxZoom:17});
     if(center)L.marker([center.lat,center.lon],{interactive:false,keyboard:false,icon:L.divIcon({className:'here',iconSize:[16,16]})}).addTo(M);
     list.forEach(function(x,i){var k=L.marker([x.lat,x.lon],{title:x.name,icon:L.divIcon({className:'num',html:x.label||String(i+1),iconSize:[26,26]}),zIndexOffset:-i}).addTo(M);k.on('click',x.tap);marks.push(k)});
     paint();
