@@ -297,7 +297,9 @@ function draw(){
   var down=downMin(t),base=shown(),later=arrive&&arrive.at>now+60000;
   function can(b){return b.at>=base+wk(b.walk)*60000}
   var ok=bs.filter(can).sort(function(a,b){return home(a)-home(b)||a.walk-b.walk}),f=ok[0];
-  bestWalk=f?f.walk:(data.stops||[]).reduce(function(m,x){return Math.min(m,x.walk)},99)%99;drawWays(t);
+  // 算到建議的那一站；沒有趕得上的車就算最近的一站
+  var goal=f||(data.stops||[]).slice().sort(function(a,b){return a.walk-b.walk})[0];
+  bestWalk=goal?goal.walk:0;bestStop=goal?goal.board:'';drawWays(t);
   if(f){
     top.appendChild(el('div','sub',later?'你到站後，最快的一班':down?'現在開始準備，最快的一班':'最快到的一班'));
     top.appendChild(notYet(f,el('b','',f.route+'　'+wait(f))));
@@ -547,14 +549,15 @@ function drawArrive(t){
   $('down').textContent=(t.down||0)+' 分鐘';$('dless').disabled=!t.down;$('dmore').disabled=t.down>=20;
   $('downnote').textContent=t.down&&!down?(arrive.mine?'你已自己改時間，這次不加':mode==='here'?'已在站牌，這次不加':'已在捷運上，這次不加'):'下樓、穿鞋等，怎麼去都會加';
   var sw=t.from?swapMin(t.from):0;$('swaprow').hidden=!t.from||station(t.from,500)<0;$('swap').textContent=sw+' 分鐘';$('sless').disabled=sw<=0;$('smore').disabled=sw>=20;
-  $('optsum').textContent=(!t.from?hm(shown())+' 出發':arrive.mine?hm(shown())+' 到'+t.from.name+'（已改）':mode==='here'?'已在上車站':arrive.known?(arrive.min?WAY[arrive.how]+'約 '+arrive.min+' 分鐘，'+hm(shown())+' 到'+t.from.name:'你在'+t.from.name+'附近'):info?'等待定位':'還不知道你在哪，點這裡設定')+off;
+  $('optsum').textContent=(!t.from?hm(shown())+' 出發':arrive.mine?hm(shown())+' 到起點（已改）':mode==='here'?'已在上車站':arrive.known?(arrive.min?WAY[arrive.how]+'約 '+arrive.min+' 分鐘，'+hm(shown())+' 到起點':'你在起點附近'):info?'等待定位':'還不知道你在哪，點這裡設定')+off;
   $('atlabel').textContent=t.from?(arrive.mine?'到起點時間（已改）':down&&!arrive.min?'預備後出發時間':arrive.known?'預計到起點時間':'到起點時間（未定位）'):'出發時間';
   if(document.activeElement!==$('at'))$('at').value=hm(shown());
   drawWays(t);
 }
 // 三種方式各要幾分鐘：到起點，再加上從起點走到建議的站牌
-var bestWalk=0;
+var bestWalk=0,bestStop='';
 function drawWays(t){
+  $('waylabel').textContent='怎麼去'+(bestStop?'「'+bestStop+'」站牌':'站牌')+'（估計，已含走路）';
   var W=$('way'),w=t.from&&mode!=='here'?ways(t.from):{};$('wayrow').hidden=!Object.keys(w).length;
   W.textContent='';
   ['walk','mrt','car'].forEach(function(k){
