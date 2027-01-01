@@ -1,7 +1,8 @@
 // 回家公車：Cloudflare Worker 後端。網頁在 page.js。
-// Secrets（可不填）：TDX_CLIENT_ID、TDX_CLIENT_SECRET。沒有金鑰時全部用公開檔案。
+// Secrets（可不填）：TDX_CLIENT_ID、TDX_CLIENT_SECRET。路線和站牌不用金鑰；有金鑰才有中型車、升降設備標示和到站時間備援。
 // 行程存在使用者自己的手機瀏覽器，不存在這裡。
 import { PAGE } from "./page.js";
+import { bucket, tile } from "./grid.js";
 import { ICON180, ICON512 } from "./icons.js";
 
 const CITIES = ["NewTaipei", "Taipei"];
@@ -140,88 +141,58 @@ async function getEta(city, uids, env) {
 
 const name = (x) => (x && x.Zh_tw) || "";
 
-// ---- 公開檔案的路線與站牌（免金鑰）----
-// 檔案是全市資料，只用比對挑出需要的列，不整份解析，省運算時間。回傳格式和 TDX 相同
-async function openFile(city, file) {
-  const r = await fetch(`https://tcgbusfs.blob.core.windows.net/${LIVE[city]}/${file}.gz`, { signal: AbortSignal.timeout(12000) });
-  if (!r.ok) throw new Error(file + " " + r.status);
-  return new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text();
+// ---- 路線與站牌（免金鑰）----
+// 部署時已由 scripts/build-data.mjs 整理成小檔案，這裡只讀需要的幾個
+const inBox = (b, lat, lon) => Math.abs(lat - b.lat) <= 0.006 && Math.abs(lon - b.lon) <= 0.007;
+const files = new Map();
+export const forget = () => files.clear(); // 測試用
+function readFile(env, path) {
+  if (!files.has(path)) {
+    if (files.size > 80) files.clear();
+    const job = env.ASSETS.fetch(new Request("https://assets.local/" + path)).then((r) => {
+      if (r.status === 404) return ""; // 那一格沒有站牌
+      if (!r.ok) throw new Error(path + " " + r.status);
+      return r.text();
+    });
+    job.catch(() => files.delete(path));
+    files.set(path, job);
+  }
+  return files.get(path);
 }
-const STR = '"((?:[^"\\\\]|\\\\.)*)"';
-const STOP_RE = new RegExp(`"Id":(\\d+),"routeId":(\\d+),"nameZh":${STR},"nameEn":${STR},"seqNo":(\\d+),"pgp":[^,]*,"longitude":"([\\d.]+)","latitude":"([\\d.]+)","goBack":"(\\d)`, "g");
-const ROUTE_RE = new RegExp(`\\{"Id":(\\d+),"NId":[^,]*,"providerId":[^,]*,"providerName":${STR},"nameZh":${STR}[^{}]*?"pathAttributeId":(\\d+)`, "g");
-const unesc = (x) => (x.includes("\\") ? JSON.parse('"' + x + '"') : x);
-const inBox = (b, lat, lon) => Math.abs(lat - b.lat) <= 0.00601 && Math.abs(lon - b.lon) <= 0.00701;
-const box = (p) => ({ lat: Math.round(p.lat * 1000) / 1000, lon: Math.round(p.lon * 1000) / 1000 });
-
-async function openStops(city, want) {
-  const uid = UID[city], out = [];
-  for (const m of (await openFile(city, "GetStop")).matchAll(STOP_RE)) {
-    const lat = +m[7], lon = +m[6];
-    if (want.q ? m[3].includes(want.q) : inBox(want.at, lat, lon))
-      out.push({ StopUID: uid + m[1], StopName: { Zh_tw: unesc(m[3]) }, StopPosition: { PositionLat: lat, PositionLon: lon } });
+// 某個位置附近的格子：{ r: 路線編號, s: [站名, 緯度, 經度] }
+async function cellsNear(env, city, p) {
+  const keys = new Set();
+  for (const a of [-0.006, 0.006]) for (const o of [-0.007, 0.007]) keys.add(tile(p.lat + a, p.lon + o));
+  return (await Promise.all([...keys].map((k) => readFile(env, `${city}/t/${k}.json`)))).filter(Boolean).map((x) => JSON.parse(x));
+}
+const asStop = (n, lat, lon) => ({ StopName: { Zh_tw: n }, StopPosition: { PositionLat: lat, PositionLon: lon } });
+async function stopsNear(env, city, p) {
+  return (await cellsNear(env, city, p)).flatMap((c) => c.s).filter((s) => inBox(p, s[1], s[2])).map((s) => asStop(...s));
+}
+async function stopsNamed(env, city, q) {
+  const out = [];
+  for (const l of (await readFile(env, city + "/stops.txt")).split("\n")) {
+    if (!l.includes(q)) continue;
+    const [n, lat, lon] = l.split("\t");
+    if (n.includes(q)) out.push(asStop(n, +lat, +lon));
+    if (out.length >= 600) break;
   }
   return out;
 }
-// 檔案一個一個讀，用完就放掉：Worker 免費版的記憶體和運算時間都很少
-async function openShapes(city, pairs) {
-  const uid = UID[city], stops = new Map(), routes = new Set(), subs = new Map(), out = new Map();
-  {
-    const text = await openFile(city, "GetStop"), hit = new Map();
-    let id = "";
-    for (const m of text.matchAll(/"routeId":(\d+),"nameZh"|"longitude":"([\d.]+)","latitude":"([\d.]+)"/g)) {
-      if (m[1]) { id = m[1]; continue; }
-      const lat = +m[3], lon = +m[2];
-      for (let k = 0; k < pairs.length; k++) {
-        const bit = (inBox(pairs[k][0], lat, lon) ? 1 : 0) | (inBox(pairs[k][1], lat, lon) ? 2 : 0);
-        if (bit) hit.set(id + "|" + k, (hit.get(id + "|" + k) || 0) | bit);
-      }
-    }
-    for (const [key, v] of hit) if (v === 3) routes.add(key.split("|")[0]);
-    if (!routes.size) return [];
-    const re = new RegExp(STOP_RE.source.replace('"routeId":(\\d+)', `"routeId":(${[...routes].join("|")})`), "g");
-    for (const m of text.matchAll(re)) stops.set(m[1], { dir: +m[8], StopUID: uid + m[1], StopName: { Zh_tw: unesc(m[3]) }, StopPosition: { PositionLat: +m[7], PositionLon: +m[6] } });
-  }
-  // 附屬路線 → 路線
-  for (const m of (await openFile(city, "GetRoute")).matchAll(ROUTE_RE)) if (routes.has(m[1])) subs.set(m[4], { id: m[1], name: unesc(m[3]) });
-  if (!subs.size) return [];
-  for (const m of (await openFile(city, "GetPathDetail")).matchAll(new RegExp(`"pathAttributeId":(${[...subs.keys()].join("|")}),"stopId":(\\d+),"sequenceNo":(\\d+)`, "g"))) {
-    const st = stops.get(m[2]), r = subs.get(m[1]);
-    if (!st) continue;
-    const { dir, ...x } = st, key = m[1] + "|" + dir;
-    if (!out.has(key)) out.set(key, { RouteUID: uid + r.id, SubRouteUID: uid + m[1], Direction: dir, RouteName: { Zh_tw: r.name }, Stops: [] });
-    out.get(key).Stops.push({ ...x, StopSequence: +m[3] + 1 });
-  }
-  return [...out.values()];
-}
-// 每個城市先看快取，再查 TDX；沒金鑰、額度用完或故障時改用公開檔案（存一天）。
-// 公開檔案要一個城市做完再做下一個；做完先存，中途被中斷時重試就能接著做
-async function lookupAll(cities, path, filter, env, open) {
-  const store = globalThis.caches && globalThis.caches.default;
-  const first = await Promise.all(cities.map(async (c) => {
-    const key = "https://home-bus.cache/open/v1/" + encodeURIComponent(path + c + "?" + filter), m = memo.get(key);
-    if (m && Date.now() < m.exp) return { data: m.data };
-    const hit = store && (await store.match(key));
-    if (hit) return { data: await hit.json() };
-    try {
-      return { data: await tdx(path + c, filter, SHAPE_SEC, env) };
-    } catch (e) {
-      return { c, key, e };
-    }
+// 同時經過兩端附近的路線。pairs：[[起點, 終點], …]
+async function linesBetween(env, city, pairs) {
+  const ids = new Set();
+  await Promise.all(pairs.map(async ([a, b]) => {
+    const [x, y] = await Promise.all([a, b].map(async (p) => new Set((await cellsNear(env, city, p)).flatMap((c) => c.r))));
+    for (const u of x) if (y.has(u)) ids.add(u);
   }));
-  for (const x of first) {
-    if (x.data) continue;
-    console.warn("改用公開檔案：", path + x.c, String(x.e));
-    try {
-      x.data = await open(x.c);
-    } catch (e2) {
-      console.warn(String(e2));
-      throw x.e;
-    }
-    if (store) await store.put(x.key, new Response(JSON.stringify(x.data), { headers: { "cache-control": "max-age=86400" } }));
-    memo.set(x.key, { data: x.data, exp: Date.now() + 3600000 });
-  }
-  return first.map((x) => x.data);
+  const rows = await Promise.all([...ids].map(async (u) => {
+    const text = "\n" + (await readFile(env, `${city}/r/${bucket(u)}.txt`)), at = text.indexOf("\n" + u + "\t");
+    return at < 0 ? [] : JSON.parse(text.slice(at + u.length + 2, text.indexOf("\n", at + 1)));
+  }));
+  return rows.flat()
+    .filter((x) => pairs.some(([a, b]) => x.t.some((s) => inBox(a, s[2], s[3])) && x.t.some((s) => inBox(b, s[2], s[3]))))
+    .map((x) => ({ RouteUID: x.u, SubRouteUID: x.s, Direction: x.d, RouteName: { Zh_tw: x.n }, Stops: x.t.map((s, k) => ({ StopUID: s[0], ...asStop(s[1], s[2], s[3]), StopSequence: k + 1 })) }));
 }
 const live = (s) => typeof s.EstimateTime === "number" && s.EstimateTime >= 0;
 const pos = (s) => s.StopPosition && { lat: s.StopPosition.PositionLat, lon: s.StopPosition.PositionLon };
@@ -482,30 +453,19 @@ const point = (p) => {
   if (!(lat > 21 && lat < 26.5 && lon > 118 && lon < 123)) throw new UserError("位置不正確");
   return { lat, lon };
 };
-// 站牌範圍：座標先取到約 100 公尺，方便快取，也不把精確位置送給 TDX
-const near = (p, v) => {
-  const a = Math.round(p.lat * 1000) / 1000, o = Math.round(p.lon * 1000) / 1000;
-  const L = `${v}/StopPosition/PositionLat`, O = `${v}/StopPosition/PositionLon`;
-  const f = (n) => n.toFixed(3);
-  return `Stops/any(${v}:${L} ge ${f(a - 0.006)} and ${L} le ${f(a + 0.006)} and ${O} ge ${f(o - 0.007)} and ${O} le ${f(o + 0.007)})`;
-};
-
 // 一次算多條行程：固定上車點的合成一次站點查詢，所有路線合成一次到站查詢
 async function apiPlan(body, env) {
   const trips = (Array.isArray(body.trips) ? body.trips : []).slice(0, 6).map((t) => ({
-    from: point(t.from), to: point(t.to), here: !!t.here,
+    from: point(t.from), to: point(t.to),
     fromOnly: names(t.from.only), toOnly: names(t.to.only),
     r: Math.min(RADIUS, Math.max(100, Number(t.r) || RADIUS)), // 走到上車站的上限
   }));
   if (!trips.length) throw new UserError("沒有行程");
   for (const t of trips) t.near = meters(t.from, t.to) < 300;
-  // 現在位置一直在變，分開查，才不會連累固定行程的快取
-  const parts = [trips.filter((t) => !t.here && !t.near), trips.filter((t) => t.here && !t.near)].filter((g) => g.length);
-  for (const g of parts) {
-    // 排序讓同一組行程不論先後都用同一份快取
-    const filter = g.map((t) => "(" + near(t.from, "a") + " and " + near(t.to, "b") + ")").sort().join(" or ");
-    const rows = await lookupAll(CITIES, "StopOfRoute/City/", filter, env, (c) => openShapes(c, g.map((t) => [box(t.from), box(t.to)])));
-    for (const t of g) {
+  const open = trips.filter((t) => !t.near);
+  if (open.length) {
+    const rows = await Promise.all(CITIES.map((c) => linesBetween(env, c, open.map((t) => [t.from, t.to]))));
+    for (const t of open) {
       const seen = new Set();
       // 兩縣市都有的路線，只用第一個
       t.lines = rows.flatMap((r, k) => {
@@ -598,11 +558,10 @@ async function apiStops(body, env) {
   const q = String(body.q || "").trim().replace(/[^\p{L}\p{N}()（）.\-]/gu, "").slice(0, 20);
   if (q.length < 2) throw new UserError("請輸入至少兩個字");
   const findStops = async () => {
-    for (const c of CITIES) {
-      const stops = groupStops((await lookupAll([c], "Stop/City/", `contains(StopName/Zh_tw,'${q}')`, env, () => openStops(c, { q })))[0]).slice(0, 8);
-      if (stops.length) return stops;
-    }
-    return [];
+    const rows = (await Promise.all(CITIES.map((c) => stopsNamed(env, c, q)))).flat();
+    // 完全相同、開頭相同的排前面
+    const rank = (x) => (x.name === q ? 0 : x.name.startsWith(q) ? 1 : 2);
+    return groupStops(rows).sort((a, b) => rank(a) - rank(b)).slice(0, 8);
   };
   // 其中一邊失敗時，仍顯示另一邊的結果
   const [a, b] = await Promise.allSettled([findStops(), findPlaces(raw.slice(0, 60), env)]);
@@ -643,8 +602,6 @@ async function findPlaces(q, env) {
 // 已知另一端（other）時，只列有直達車的站，並附上會停的路線
 async function apiNear(body, env) {
   const p = point(body);
-  // 樹林、板橋、土城只查新北就夠，省查詢次數
-  const cities = p.lon < 121.49 ? ["NewTaipei"] : CITIES;
   const best = new Map();
   const add = (s, route) => {
     const q = pos(s), n = name(s.StopName);
@@ -658,8 +615,7 @@ async function apiNear(body, env) {
   if (body.other) {
     const o = point(body.other), only = names(body.other.only), board = body.kind !== "to";
     const [from, to] = board ? [p, o] : [o, p];
-    const filter = near(from, "a") + " and " + near(to, "b");
-    const rows = (await lookupAll(cities, "StopOfRoute/City/", filter, env, (c) => openShapes(c, [[box(from), box(to)]]))).flat();
+    const rows = (await Promise.all(CITIES.map((c) => linesBetween(env, c, [[from, to]])))).flat();
     for (const r of rows) {
       const stops = r.Stops.slice().sort((a, b) => a.StopSequence - b.StopSequence);
       const ok = (s) => { const q = pos(s); return q && meters(q, o) <= RADIUS && (!only || only.includes(name(s.StopName))); };
@@ -668,10 +624,7 @@ async function apiNear(body, env) {
       stops.forEach((s, k) => { if (board ? k < last : k > first) add(s, name(r.RouteName)); });
     }
   } else {
-    const a = Math.round(p.lat * 1000) / 1000, o = Math.round(p.lon * 1000) / 1000, f = (n) => n.toFixed(3);
-    const L = "StopPosition/PositionLat", O = "StopPosition/PositionLon";
-    const filter = `${L} ge ${f(a - 0.006)} and ${L} le ${f(a + 0.006)} and ${O} ge ${f(o - 0.007)} and ${O} le ${f(o + 0.007)}`;
-    for (const rows of await lookupAll(cities, "Stop/City/", filter, env, (c) => openStops(c, { at: box(p) }))) rows.forEach((s) => add(s));
+    for (const rows of await Promise.all(CITIES.map((c) => stopsNear(env, c, p)))) rows.forEach((s) => add(s));
   }
   return {
     direct: !!body.other,

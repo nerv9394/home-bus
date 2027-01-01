@@ -1,0 +1,18 @@
+# 每半天更新一次日期檔，讓 Cloudflare 重新部署，順便下載最新的路線和站牌
+name: 更新公車路線
+on:
+  schedule:
+    - cron: "17 7,19 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          date -u +%FT%H:%MZ > data/refreshed.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "定時更新公車路線" && git push

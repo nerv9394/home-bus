@@ -4,15 +4,15 @@
 
 | 來源 | 用途 | 條款與標示 |
 |---|---|---|
-| 臺北市、新北市公車動態資料（`tcgbusfs.blob.core.windows.net`） | 到站時間、車輛位置；路線與站牌備援 | 政府資料開放授權條款－第 1 版 <https://data.gov.tw/license>。提供機關：臺北市公共運輸處、新北市政府交通局 |
-| 交通部 TDX 運輸資料流通服務平臺 | 路線、站牌、車籍；到站時間備用 | <https://tdx.transportdata.tw/term>。須標示「資料介接『交通部TDX平臺』」，並依平臺說明加上標章。標章由官方網址載入，權利屬於交通部，不在 MIT 範圍內。可不用；要用的話，每個架設者用自己的金鑰 |
+| 臺北市、新北市公車動態資料（`tcgbusfs.blob.core.windows.net`） | 到站時間、車輛位置、路線與站牌 | 政府資料開放授權條款－第 1 版 <https://data.gov.tw/license>。提供機關：臺北市公共運輸處、新北市政府交通局 |
+| 交通部 TDX 運輸資料流通服務平臺 | 車籍（車型、升降設備）；到站時間備援 | <https://tdx.transportdata.tw/term>。須標示「資料介接『交通部TDX平臺』」，並依平臺說明加上標章。標章由官方網址載入，權利屬於交通部，不在 MIT 範圍內。可不用；要用的話，每個架設者用自己的金鑰 |
 | 內政部國土測繪中心 臺灣通用電子地圖（WMTS） | 地圖底圖 | 標示「內政部國土測繪中心」。大量或商業使用前，請先向該中心確認使用規定 |
 | OpenStreetMap Nominatim | 地點名稱搜尋（可關閉） | 資料 © OpenStreetMap contributors，ODbL <https://www.openstreetmap.org/copyright>。服務規定見下 |
 | Leaflet 1.9.4（由 jsDelivr 載入） | 顯示地圖 | BSD-2-Clause © Volodymyr Agafonkin、CloudMade <https://github.com/Leaflet/Leaflet/blob/v1.9.4/LICENSE> |
 
 ## 政府開放資料顯名聲明
 
-- 臺北市公共運輸處、新北市政府交通局　公車預估到站時間、定時車機資訊（即時資料，依使用當時版本）
+- 臺北市公共運輸處、新北市政府交通局　公車預估到站時間、定時車機資訊、站牌、路線、附屬路線與路線對應資訊（依使用當時版本）
 - 此開放資料依政府資料開放授權條款 (Open Government Data License) 進行公眾釋出，使用者於遵守本條款各項規定之前提下，得利用之。
 - 政府資料開放授權條款：<https://data.gov.tw/license>
 

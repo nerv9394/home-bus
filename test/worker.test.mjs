@@ -59,24 +59,32 @@ const nx = etas([]); nx[4].StopStatus = 1; nx[4].NextBusTime = new Date(Date.now
 assert.equal(go([shape(N, LAT)], nx).buses[0].kind, "sched");
 assert.equal(groupStops([...shape(N, LAT).Stops, ...shape(N, LAT).Stops]).length, 8);
 
+// 假的靜態檔案：rows 是 TDX 格式的路線
+const { pack, shapes, places } = await import("../scripts/build-data.mjs");
+const { forget } = await import("../worker.js");
+const store = (files) => { forget(); return { fetch: async (r) => { const k = decodeURIComponent(new URL(r.url).pathname.slice(1)); return k in files ? new Response(files[k]) : new Response("", { status: 404 }); } }; };
+const assets = (rows, city = "NewTaipei") => {
+  const list = rows.map((x) => ({ u: x.RouteUID, s: x.SubRouteUID, d: x.Direction, n: x.RouteName.Zh_tw, t: x.Stops.map((s) => [s.StopUID, s.StopName.Zh_tw, s.StopPosition.PositionLat, s.StopPosition.PositionLon]) }));
+  return store(Object.fromEntries(Object.entries(pack(list, list.flatMap((x) => x.t.map((s) => s.slice(1))))).map(([k, v]) => [city + "/" + k, v])));
+};
 const call = async (path, body, env) => (await w.fetch(new Request("http://x" + path, { method: "POST", body: JSON.stringify(body) }), env)).json();
 assert.match((await call("/api/plan", {}, {})).error, /沒有行程/);
-const env = { TDX_CLIENT_ID: "a", TDX_CLIENT_SECRET: "b", GEOCODER_URL: "https://nominatim.example/search", GEOCODER_UA: "test/1" };
+const env = { TDX_CLIENT_ID: "a", TDX_CLIENT_SECRET: "b", GEOCODER_URL: "https://nominatim.example/search", GEOCODER_UA: "test/1", ASSETS: assets([shape(N, LAT)]) };
 let gz = null, gzAt = Date.now(), urls = [], status = 429;
 globalThis.fetch = async (u) => { u = decodeURIComponent(String(u)); if (u.includes("GetBusData")) return new Response("", { status: 500 }); if (u.includes("tcgbusfs")) return gz ? new Response(gz, { headers: { "last-modified": new Date(gzAt).toUTCString() } }) : new Response("", { status: 500 }); if (u.includes("Vehicle/City")) return Response.json([{ PlateNumb: "P1", VehicleClass: 1, IsLowFloor: 1, HasLiftOrRamp: 1 }]); if (u.includes("token")) return Response.json({ access_token: "t", expires_in: 86400 }); urls.push(u);
   if (status !== 200) return new Response("", { status }); if (u.includes("StopOfRoute")) return Response.json([shape(N, LAT)]); if (u.includes("/Stop/")) return Response.json(shape(N, LAT).Stops); return Response.json(etas(E1)); };
-assert.match((await call("/api/plan", { trips: [{ from, to }, { from: to, to: from }] }, env)).error, /頻繁/);
+assert.match((await call("/api/plan", { trips: [{ from, to }, { from: to, to: from }] }, env)).error, /頻繁/); // 到站備援額度用完
 status = 200; urls = [];
 let j = await call("/api/plan", { trips: [{ from, to }, { from: to, to: from }] }, env);
-assert.equal(j.results[0].buses.length, 2); assert.equal(j.results[1].routes.length, 0); assert.equal(urls.length, 3); // 兩條行程：兩縣市站點表 + 一次到站
-await call("/api/plan", { trips: [{ from, to }, { from: to, to: from }] }, env); assert.equal(urls.length, 3); // 連按不多查
-await call("/api/plan", { trips: [{ from: to, to: from }, { from, to }] }, env); assert.equal(urls.length, 3); // 換順序也不多查
+assert.equal(j.results[0].buses.length, 2); assert.equal(j.results[1].routes.length, 0); assert.equal(urls.length, 1); // 路線不用查 TDX，只有到站備援一次
+await call("/api/plan", { trips: [{ from, to }, { from: to, to: from }] }, env); assert.equal(urls.length, 1); // 連按不多查
+await call("/api/plan", { trips: [{ from: to, to: from }, { from, to }] }, env); assert.equal(urls.length, 1); // 換順序也不多查
 assert.equal((await call("/api/plan", { trips: [{ from, to: from }] }, env)).results[0].near, true);
 const lite = await (await w.fetch(new Request("https://t.test/api/next?t=" + [from.lat, from.lon, to.lat, to.lon, 0].join(",")), env)).json(); // 小工具用
 assert.ok(lite.trips[0].buses.length > 0 && lite.trips[0].buses.every((b, i, l) => b.at > 0 && b.arrive > b.at && (!i || b.at >= l[i - 1].at)));
 assert.equal((await w.fetch(new Request("https://t.test/api/next?t=x"), env)).status, 502);
 assert.match((await call("/api/plan", { trips: [{ from: { lat: 1, lon: 1 }, to }] }, env)).error, /位置/);
-urls = []; await call("/api/stops", { q: "測試'街 or" }, env); assert.ok(urls.some((u) => u.includes("'測試街or'"))); // 引號會被濾掉
+urls = []; assert.deepEqual((await call("/api/stops", { q: "上'車" }, env)).stops.map((x) => x.name), ["上車"]); assert.ok(!urls.some((u) => u.includes("/Stop"))); // 引號會被濾掉
 assert.deepEqual(coords("https://www.google.com/maps/place/X/@25.1,121.1,17z/data=!3d25.0138!4d121.4624"), { lat: 25.0138, lon: 121.4624 });
 for (const t of ["25.0138, 121.4624", "https://maps.google.com/?q=25.0138,121.4624", "https://www.google.com/maps/search/25.0138,+121.4624"]) assert.deepEqual(coords(t), { lat: 25.0138, lon: 121.4624 }, t);
 assert.equal(coords("板橋車站"), null);
@@ -84,15 +92,16 @@ const old = globalThis.fetch; let hit = 0;
 globalThis.fetch = async () => (hit++, new Response(null, { status: 302, headers: { location: "https://www.google.com/maps?q=25.0138,121.4624" } }));
 assert.equal((await call("/api/stops", { q: "看這裡 https://maps.app.goo.gl/abc" }, env)).stops[0].lat, 25.0138);
 hit = 0; assert.match((await call("/api/stops", { q: "https://evil.example/x" }, env)).error, /讀不到/); assert.equal(hit, 0); // 不連其他網站
-globalThis.fetch = async (u) => { u = String(u); if (u.includes("nominatim")) return Response.json([{ name: "某公園", lat: "25.0", lon: "121.4", display_name: "某公園, 某路, 某區" }]); if (u.includes("/Stop/")) return Response.json(shape(N, LAT).Stops); return old(u); };
-j = await call("/api/stops", { q: "某公園" }, env); assert.equal(j.places[0].name, "某公園"); assert.equal(j.stops.length, 8);
+globalThis.fetch = async (u) => { u = String(u); if (u.includes("nominatim")) return Response.json([{ name: "某公園", lat: "25.0", lon: "121.4", display_name: "某公園, 某路, 某區" }]); return old(u); };
+j = await call("/api/stops", { q: "某公園" }, env); assert.equal(j.places[0].name, "某公園"); assert.equal(j.stops.length, 0);
 j = await call("/api/near", { lat: 25.0, lon: 121.4 }, env); assert.deepEqual(j.stops.map((x) => x.name), ["下車"]);
-globalThis.fetch = async (u) => String(u).includes("StopOfRoute") ? Response.json([shape(N, LAT), shape(["上車", "下車B"], [25.06, 25.002], 0, "R2", "596")]) : String(u).includes("Estimated") ? Response.json(etas(E1)) : old(u);
+env.ASSETS = assets([shape(N, LAT), shape(["上車", "下車B"], [25.06, 25.002], 0, "R2", "596")]);
+globalThis.fetch = async (u) => String(u).includes("Estimated") ? Response.json(etas(E1)) : old(u);
 j = await call("/api/near", { lat: 25.0601, lon: 121.4, kind: "from", other: { lat: 25.0005, lon: 121.4 } }, env); assert.deepEqual(j.stops.map((x) => [x.name, x.routes]), [["上車", ["847", "596"]]]);
 j = await call("/api/near", { lat: 25.0005, lon: 121.4, kind: "to", other: { lat: 25.0601, lon: 121.4 } }, env); assert.deepEqual(j.stops.map((x) => [x.name, x.routes]), [["下車", ["847"]], ["下車B", ["596"]]]);
 j = (await call("/api/plan", { trips: [{ from: { lat: 25.0602, lon: 121.4 }, to: { lat: 25.0005, lon: 121.4, only: ["下車"] } }] }, env)).results[0];
 assert.deepEqual([j.routes.map((r) => r.route), j.skipped], [["847"], ["596"]]); // 不停勾選站的路線要提醒
-globalThis.fetch = old;
+globalThis.fetch = old; env.ASSETS = assets([shape(N, LAT)]);
 // 用快取時，到站時刻不能跟著往後延
 const real = Date.now; const T = real() + 1e6; Date.now = () => T;
 const a1 = (await call("/api/plan", { trips: [{ from, to }] }, env)).results[0]; Date.now = () => T + 20000;
@@ -101,7 +110,7 @@ assert.equal(a1.buses[0].at, a2.buses[0].at); assert.equal(a2.updated, T);
 // 免金鑰資料：編號、狀態、未發車；太舊時改用 TDX
 const { gzipSync } = await import("node:zlib");
 const S3 = (i) => "NWT" + (100 + i), shp = { ...shape(N, LAT), RouteUID: "NWT847" }; shp.Stops.forEach((x, i) => (x.StopUID = S3(i)));
-const base = globalThis.fetch; globalThis.fetch = async (u) => String(u).includes("StopOfRoute/City/NewTaipei") ? Response.json([shp]) : String(u).includes("StopOfRoute") ? Response.json([]) : base(u);
+env.ASSETS = assets([shp]);
 const file = (f) => gzipSync(JSON.stringify({ BusInfo: [{ RouteID: 1, StopID: 104, EstimateTime: "9", GoBack: "0" }, ...N.map((_, i) => ({ RouteID: 847, StopID: 100 + i, ...f(i) }))] }));
 const q = (d) => call("/api/plan", { trips: [{ from: { lat: 25.06 + d, lon: 121.4 }, to }] }, env).then((x) => x.results[0]);
 gz = file((i) => ({ EstimateTime: String(E1[i]), GoBack: "0" })); urls = [];
@@ -127,18 +136,20 @@ const ic = await w.fetch(new Request("http://x/icon-180.png"), {}); assert.equal
     const f = Object.keys(files).find((x) => u.includes("ntpcbus/" + x));
     return f ? new Response(gzipSync(`{"BusInfo":[${files[f].join(",")}]}`), { headers: { "last-modified": new Date().toUTCString() } }) : new Response("", { status: 404 });
   };
-  // 只有新北有資料；台北檔案拿不到時不該拖垮
+  // 部署腳本：原始檔 → 小檔案 → 查詢
+  const raw = Object.fromEntries([["stops", "GetStop"], ["routes", "GetRoute"], ["paths", "GetPathDetail"]].map(([k, f]) => [k, JSON.parse("[" + files[f].join(",") + "]")]));
+  const rows = shapes(raw, "NWT"), packed = pack(rows, places(raw));
+  assert.deepEqual(rows.map((x) => [x.u, x.s, x.d, x.n, x.t.map((s) => s[1]).join("")]), [["NWT70", "NWT700", 0, "測1", "起中迄"], ["NWT70", "NWT700", 1, "測1", "迄起"], ["NWT70", "NWT701", 0, "測1", "起迄"], ["NWT71", "NWT710", 0, "測2", "起"]]);
+  const e = { ASSETS: store(Object.fromEntries(Object.entries(packed).map(([k, v]) => ["NewTaipei/" + k, v]))) };
   const A = { lat: 25.3, lon: 121.5 }, B = { lat: 25.35, lon: 121.5 };
-  const near1 = await call("/api/near", { lat: 25.3, lon: 121.48 + 0.005, kind: "from" }, {});
-  assert.equal(near1.stops.length, 0);
-  const near2 = await call("/api/near", { lat: 25.3, lon: 121.4945 }, {});
-  assert.equal(near2.error !== undefined || near2.stops[0].name === "起", true);
-  files.T = []; const real = globalThis.fetch;
-  globalThis.fetch = async (u) => (String(u).includes("blobbus/") ? new Response(gzipSync('{"BusInfo":[]}'), { headers: { "last-modified": new Date().toUTCString() } }) : real(u));
-  const r = (await call("/api/plan", { trips: [{ from: A, to: B }] }, {})).results[0];
+  assert.equal((await call("/api/near", { lat: 25.3, lon: 121.485 }, e)).stops.length, 0);
+  assert.deepEqual((await call("/api/near", { lat: 25.3, lon: 121.4945 }, e)).stops.map((x) => x.name), ["起"]); // 跨格子也找得到
+  assert.deepEqual((await call("/api/near", { ...A, kind: "from", other: B }, e)).stops.map((x) => [x.name, x.routes]), [["起", ["測1"]]]);
+  const r = (await call("/api/plan", { trips: [{ from: A, to: B }] }, e)).results[0];
   assert.deepEqual([r.buses.length, r.buses[0].route, r.buses[0].board, r.buses[0].alight, r.buses[0].type.chair], [1, "測1", "起", "迄", 1]);
   assert.equal(r.routes.length, 1); // 測2 不到下車站
   assert.equal(tdxHits, 0);
-  assert.equal((await call("/api/stops", { q: "中" + "中" }, {})).stops.length, 0);
+  assert.equal((await call("/api/stops", { q: "中中" }, e)).stops.length, 0);
+  assert.match((await call("/api/stops", { q: "迄迄" }, { ASSETS: (forget(), { fetch: async () => new Response("", { status: 500 }) }) })).error, /出錯/);
 }
 console.log("all ok");

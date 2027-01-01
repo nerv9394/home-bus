@@ -2,9 +2,13 @@ name = "home-bus"
 main = "worker.js"
 compatibility_date = "2026-10-01"
 
-# 部署前同步 TDX 金鑰（見 scripts/sync-secrets.mjs）
+# 部署前下載路線和站牌，再同步 TDX 金鑰（見 scripts/）
 [build]
-command = "node scripts/sync-secrets.mjs"
+command = "node scripts/build-data.mjs && node scripts/sync-secrets.mjs"
+
+[assets]
+directory = "./data"
+binding = "ASSETS"
 
 # 地點搜尋。規定見 NOTICE.md；留空就是關閉
 # Fork 後請先看規定，再把 GEOCODER_UA 換成自己的；不用就把兩項都留空
