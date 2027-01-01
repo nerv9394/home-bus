@@ -60,6 +60,7 @@ h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{wi
 #ends section>button{margin:0 8px 0 0}
 .hits .main{text-align:center;margin-top:10px}
 .wc{display:grid;place-items:center;width:26px;height:26px;border-radius:7px;background:#1f5fbf;color:#fff}.wc path{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.wc .f{fill:currentColor}
+.tdx{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}.tdx a{display:block;background:#fff;border-radius:6px;padding:5px 8px;line-height:0}.tdx+.about{margin-top:4px}
 #empty{display:none}#view.empty #empty{display:block;margin-top:32px}#empty h2{margin:0 0 8px}#view.empty>:not(#tabs):not(#empty):not(.about){display:none}.ic:disabled,#trip:disabled{opacity:.45}
 .about{margin-top:24px;color:var(--sub);font-size:13px}.about summary{padding:12px 0;cursor:pointer}.about p{margin:0 0 8px}.about a{color:inherit}
 .tick{display:block;width:100%;text-align:left;margin:8px 0;padding:8px 14px}dialog .tick{background:var(--bg)}.tick.pick{border:2px solid var(--go)}
@@ -90,9 +91,10 @@ h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{wi
 <ol id="list"></ol>
 <section id="stops"></section>
 <div class="bar"><div><button id="loc">更新位置</button><button class="main" id="go">更新班次</button></div></div>
+<div class="about tdx"><span>資料介接「交通部TDX平臺」</span><a href="https://tdx.transportdata.tw/" target="_blank" rel="noopener"><img src="https://tdx.transportdata.tw/images/tdxlogo.png" width="151" height="28" loading="lazy" referrerpolicy="no-referrer" alt="TDX 運輸資料流通服務"></a></div>
 <details class="about"><summary>資料來源與免責</summary>
 <p>非官方個人專案。到站時間、擁擠程度和無障礙資訊只供參考，可能有誤；需要輪椅服務請先向客運公司確認。</p>
-<p>資料介接「交通部TDX平臺」。公車動態：臺北市公共運輸處、新北市政府交通局，依<a href="https://data.gov.tw/license" target="_blank" rel="noopener">政府資料開放授權條款</a>使用。地圖：內政部國土測繪中心。地點搜尋：© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 貢獻者。地圖程式：Leaflet。</p></details>
+<p>公車動態：臺北市公共運輸處、新北市政府交通局，依<a href="https://data.gov.tw/license" target="_blank" rel="noopener">政府資料開放授權條款</a>使用。地圖：內政部國土測繪中心。地點搜尋：© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 貢獻者。地圖程式：Leaflet。</p></details>
 </main>
 <main id="form" hidden>
 <h2 id="ftitle"></h2>
