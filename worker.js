@@ -511,6 +511,14 @@ export default {
     const path = new URL(req.url).pathname;
     if (FILES[path]) return FILES[path]();
     const h = ROUTES[path];
+    if (path === "/api/probe") { // 暫時：看公開檔案大小與格式
+      const u = new URL(req.url), city = u.searchParams.get("c") === "t" ? "blobbus" : "ntpcbus", f = u.searchParams.get("f");
+      if (!["GetStop", "GetRoute", "GetPathDetail"].includes(f)) return new Response("no", { status: 400 });
+      const t0 = Date.now(), r = await fetch(`https://tcgbusfs.blob.core.windows.net/${city}/${f}.gz`);
+      const gz = r.headers.get("content-length"), lm = r.headers.get("last-modified");
+      const text = await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text();
+      return Response.json({ status: r.status, gz, lm, chars: text.length, ms: Date.now() - t0, head: text.slice(0, 1800), mid: text.slice(text.length >> 1, (text.length >> 1) + 900) });
+    }
     const next = path === "/api/next" && req.method === "GET";
     if (!h && !next) return new Response(PAGE, { headers: { "content-type": "text/html;charset=utf-8" } });
     if (!next && req.method !== "POST") return new Response("POST only", { status: 405 });
