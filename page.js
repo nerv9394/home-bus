@@ -100,7 +100,7 @@ h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{wi
 <div class="about tdx"><span>資料介接「交通部TDX平臺」</span><a href="https://tdx.transportdata.tw/" target="_blank" rel="noopener"><img src="https://tdx.transportdata.tw/images/tdxlogo.png" width="151" height="28" loading="lazy" referrerpolicy="no-referrer" alt="TDX 運輸資料流通服務"></a></div>
 <details class="about"><summary>資料來源與免責</summary>
 <p>非官方個人專案。到站時間、擁擠程度和無障礙資訊只供參考，可能有誤；需要輪椅服務請先向客運公司確認。</p>
-<p>公車動態：臺北市公共運輸處、新北市政府交通局，依<a href="https://data.gov.tw/license" target="_blank" rel="noopener">政府資料開放授權條款</a>使用。地圖：內政部國土測繪中心。地點搜尋：© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 貢獻者。地圖程式：Leaflet。</p></details>
+<p>公車動態：臺北市公共運輸處、新北市政府交通局，依<a href="https://data.gov.tw/license" target="_blank" rel="noopener">政府資料開放授權條款</a>使用。地圖：內政部國土測繪中心。地點搜尋：© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> 貢獻者。地圖程式：Leaflet。</p><p id="fresh"></p></details>
 </main>
 <main id="form" hidden>
 <h2 id="ftitle"></h2>
@@ -665,6 +665,11 @@ function readLink(){
   if(l)openImport(l);else{$('sharet').textContent='連結不完整';$('shareb').textContent='';$('shareb').appendChild(el('p','','讀不到裡面的行程，請對方再分享一次。'));$('shareb').appendChild(closeBtn('關閉'));$('share').showModal()}
 }
 window.addEventListener('hashchange',readLink);
+// 展開時才讀路線資料的日期
+document.querySelector('details.about').addEventListener('toggle',function(){
+  if(!this.open||$('fresh').textContent)return;
+  fetch('/meta.json').then(function(r){return r.json()}).then(function(j){var d=new Date(j.at);$('fresh').textContent='路線和站牌資料：'+(d.getMonth()+1)+' 月 '+d.getDate()+' 日 '+hm(d.getTime())+' 更新，每半天一次。到站時間和車輛位置是即時的。'}).catch(function(){});
+});
 $('mapno').onclick=function(){$('mapdlg').close()};
 $('permgo').onclick=function(){$('perm').close();booting=false;try{localStorage.removeItem('home-bus-noperm')}catch(e){}nearest()};
 $('permno').onclick=function(){$('perm').close();try{localStorage.setItem('home-bus-noperm','1')}catch(e){}};
