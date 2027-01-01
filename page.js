@@ -85,7 +85,7 @@ h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{wi
 <details id="opts"><summary id="optsum"></summary>
 <div class="row"><label class="grow" for="mode">我現在</label><select id="mode"></select></div>
 <div id="where" hidden></div>
-<div id="wayrow"><div class="sub" id="waylabel">怎麼去站牌（估計，已含走路）</div><div class="ways" id="way" role="group" aria-labelledby="waylabel"></div></div>
+<div id="wayrow"><div class="sub" id="waylabel">怎麼去站牌（估計）</div><div class="ways" id="way" role="group" aria-labelledby="waylabel"></div></div>
 <div class="row"><span class="grow">預備時間<span class="sub" id="downnote"></span></span><button id="dless" aria-label="預備少一分鐘">−</button><b id="down" aria-live="polite"></b><button id="dmore" aria-label="預備多一分鐘">＋</button></div>
 <div class="row" id="swaprow"><span class="grow">轉車時間<span class="sub">捷運下車走到站牌</span></span><button id="sless" aria-label="轉車少一分鐘">−</button><b id="swap" aria-live="polite"></b><button id="smore" aria-label="轉車多一分鐘">＋</button></div>
 <div class="row"><span class="grow">一起走<span class="sub">走路時間變 1.5 倍</span></span><button id="kid">小朋友</button><button id="old">長者</button></div>
@@ -192,6 +192,8 @@ var mode='auto',manual=false,P=null,arrive=null; // arrive：{at,how} 預計到�
 var SLOW={kid:1.5,old:1.5};
 function pace(){var s=S.slow||{};return Math.max(1,s.kid?SLOW.kid:1,s.old?SLOW.old:1)}
 function wk(m){return m?Math.max(1,Math.round(m*pace())):0}
+// 從起點走到站牌；開車是直接開到站牌，不用再走
+function leg(m){return arrive&&!arrive.mine&&arrive.how==='car'?0:wk(m)}
 function footMin(m){return m*1.3/75*pace()}
 // 預備時間：每條行程各自設定；走路、捷運、開車都算，已在捷運上或站牌就不算
 function downMin(t){return !t.down||mode!=='auto'||(arrive&&arrive.mine)?0:t.down}
@@ -208,7 +210,7 @@ function ways(to){
   var m=dist(o,to),end=station(to,500),st=onTrain?+mode:station(o,1000);
   w.walk=footMin(m)<1?0:footMin(m)+(onTrain?swapMin(to):0);
   if(end>=0&&st>=0&&(onTrain||st!==end))w.mrt=(onTrain||o.speed>6?0:footMin(dist(o,BL[st]))+PLATFORM)+ride(st,end)+swapMin(to);
-  w.car=m*1.4/330+2; // 市區約時速 20 公里，加上下車
+  if(m>=400)w.car=m*1.4/330+2; // 市區約時速 20 公里，加上下車；直接開到站牌。太近就不列
   return w;
 }
 function lead(to,by){
@@ -295,7 +297,7 @@ function draw(){
   });
   var now=Date.now(),bs=data.buses.filter(function(b){return b.at>now-30000&&t.off.indexOf(b.route)<0});
   var down=downMin(t),base=shown(),later=arrive&&arrive.at>now+60000;
-  function can(b){return b.at>=base+wk(b.walk)*60000}
+  function can(b){return b.at>=base+leg(b.walk)*60000}
   var ok=bs.filter(can).sort(function(a,b){return home(a)-home(b)||a.walk-b.walk}),f=ok[0];
   // 算到建議的那一站；沒有趕得上的車就算最近的一站
   var goal=f||(data.stops||[]).slice().sort(function(a,b){return a.walk-b.walk})[0];
@@ -303,7 +305,7 @@ function draw(){
   if(f){
     top.appendChild(el('div','sub',later?'你到站後，最快的一班':down?'現在開始準備，最快的一班':'最快到的一班'));
     top.appendChild(notYet(f,el('b','',f.route+'　'+wait(f))));
-    top.appendChild(el('div','',(down&&!later?'預備 '+down+' 分鐘，':'')+(f.walk?'走 '+wk(f.walk)+' 分鐘到':'')+f.board+'，'+hm(f.at)+' 上車'+(later?'，到站後約等 '+Math.max(0,mins(f.at-base-wk(f.walk)*60000))+' 分鐘':'')));
+    top.appendChild(el('div','',(down&&!later?'預備 '+down+' 分鐘，':'')+(leg(f.walk)?'走 '+leg(f.walk)+' 分鐘到':'')+f.board+'，'+hm(f.at)+' 上車'+(later?'，到站後約等 '+Math.max(0,mins(f.at-base-leg(f.walk)*60000))+' 分鐘':'')));
     top.appendChild(el('div','','到'+f.alight+'下車，約 '+hm(home(f))+' 到達'));
     if(f.type)top.appendChild(carTag(f.type));
     var n=bs.filter(function(b){return !b.alt&&can(b)&&b.at>=f.at&&!(b.route===f.route&&Math.abs(home(b)-home(f))<60000)})[0];
@@ -320,7 +322,7 @@ function draw(){
     if(i)L.appendChild(el('li','gap',mins(b.at-bs[i-1].at)<1?'幾乎同時':'相差 '+mins(b.at-bs[i-1].at)+' 分鐘'));
     var li=el('li','bus'+(can(b)?'':' miss')+(soon(b)?' sched':'')),same=bs.slice(i+1).filter(function(x){return x.route===b.route})[0];
     li.appendChild(notYet(b,el('div','r',b.route)));li.appendChild(el('div','t',wait(b)));
-    var bd=el('div','sub'+(many()?' nm':''));if(many())bd.appendChild(glyph('stop',hue(b.board)));bd.appendChild(el('span','',b.board+(b.walk?'（走 '+wk(b.walk)+' 分鐘）':'')+' → '+b.alight));li.appendChild(bd);li.appendChild(el('div','sub right',hm(b.at)));
+    var bd=el('div','sub'+(many()?' nm':''));if(many())bd.appendChild(glyph('stop',hue(b.board)));bd.appendChild(el('span','',b.board+(leg(b.walk)?'（走 '+leg(b.walk)+' 分鐘）':'')+' → '+b.alight));li.appendChild(bd);li.appendChild(el('div','sub right',hm(b.at)));
     // 沒有真實人數資料，只用跟前一班的間隔推測
     var g=i?(b.at-bs[i-1].at)/60000:null,c=g==null||bs[i-1].board!==b.board?'':g<=3?'推測較空':g>=20?'推測較多人':'';
     li.appendChild(el('div','sub wide',[KIND[b.kind],same?'下一班 '+b.route+' 隔 '+mins(same.at-b.at)+' 分鐘':'',c].filter(Boolean).join('・')));
@@ -376,7 +378,7 @@ function drawStops(t,bs,ok,can){
   order.forEach(function(g,i){
     var c=bs.filter(function(b){return b.board===g.name&&can(b)}),d=el('div','stop'+(g.name===best?' best':'')),n=el('div','n');
     d.setAttribute('data-stop',g.name);var nm=el('span','nm');nm.appendChild(glyph('stop',hue(g.name)));nm.appendChild(el('span','',g.name));n.appendChild(nm);if(g.name===best&&order.length>1)n.appendChild(el('span','','建議去這站'));d.appendChild(n);
-    d.appendChild(el('div','sub',(g.walk?'走 '+wk(g.walk)+' 分鐘':'就在旁邊')+'・'+g.routes.join('、')));
+    d.appendChild(el('div','sub',(leg(g.walk)?'走 '+leg(g.walk)+' 分鐘':g.walk?'直接開車到站牌':'就在旁邊')+'・'+g.routes.join('、')));
     var f=c.slice().sort(function(a,b){return home(a)-home(b)})[0];
     d.appendChild(el('div','',f?'趕得上：'+c.slice(0,3).map(function(b){return b.route+' '+hm(b.at)+(soon(b)?'（未發車）':'')}).join('、'):'目前沒有趕得上的車'));
     if(f)d.appendChild(el('div','sub','最快 '+hm(home(f))+' 到達'+(g.name!==best?'，比建議的晚 '+Math.max(0,mins(home(f)-home(ok[0])))+' 分鐘':'')));
@@ -557,11 +559,11 @@ function drawArrive(t){
 // 三種方式各要幾分鐘：到起點，再加上從起點走到建議的站牌
 var bestWalk=0,bestStop='';
 function drawWays(t){
-  $('waylabel').textContent='怎麼去'+(bestStop?'「'+bestStop+'」站牌':'站牌')+'（估計，已含走路）';
+  $('waylabel').textContent='怎麼去'+(bestStop?'「'+bestStop+'」站牌':'站牌')+'（估計）';
   var W=$('way'),w=t.from&&mode!=='here'?ways(t.from):{};$('wayrow').hidden=!Object.keys(w).length;
   W.textContent='';
   ['walk','mrt','car'].forEach(function(k){
-    var on=!arrive.mine&&arrive.how===k,b=el('button',on?'on':'',WAY[k]);b.appendChild(el('b','',w[k]==null?'—':Math.round(w[k])+wk(bestWalk)+' 分鐘'));
+    var on=!arrive.mine&&arrive.how===k,b=el('button',on?'on':'',WAY[k]);b.appendChild(el('b','',w[k]==null?'—':Math.round(w[k])+(k==='car'?0:wk(bestWalk))+' 分鐘'));
     b.disabled=w[k]==null;b.setAttribute('aria-pressed',on);b.onclick=function(){way=k;setArrive();draw()};W.appendChild(b)});
 }
 $('at').onchange=function(){
