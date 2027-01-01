@@ -44,6 +44,7 @@ button.on,button.main{background:var(--go);border-color:var(--go);color:var(--on
 .num{background:#fff;color:#0b6b43;border:2px solid #0b6b43;border-radius:50%;font:700 13px/22px system-ui;text-align:center}.num.on{background:#0b6b43;color:#fff}.here{background:#c0142b;border:2px solid #fff;border-radius:50%}
 dialog{width:min(420px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:0;border-radius:16px;padding:20px;background:var(--card);color:var(--fg)}dialog::backdrop{background:rgba(0,0,0,.5)}dialog button{background:var(--bg)}dialog button.main{background:var(--go)}dialog ol{list-style:decimal;padding-left:22px}dialog li{margin:6px 0}
 #at{width:auto;min-width:104px;text-align:center}
+#opts .row .sub{display:block}#down{min-width:58px;text-align:center}
 .chips{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
 .chips button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chips button[aria-pressed=false]{opacity:.5;text-decoration:line-through}
@@ -85,6 +86,8 @@ h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{wi
 <div class="row"><label class="grow" for="mode">我現在</label><select id="mode"></select></div>
 <div id="where" hidden></div>
 <div id="wayrow"><div class="sub" id="waylabel">怎麼去上車站（估計）</div><div class="ways" id="way" role="group" aria-labelledby="waylabel"></div></div>
+<div class="row"><span class="grow">下樓時間<span class="sub" id="downnote"></span></span><button id="dless" aria-label="下樓少一分鐘">−</button><b id="down" aria-live="polite"></b><button id="dmore" aria-label="下樓多一分鐘">＋</button></div>
+<div class="row"><span class="grow">一起走<span class="sub">走路時間變 1.5 倍</span></span><button id="kid">小朋友</button><button id="old">長者</button></div>
 <div class="row"><label class="grow" for="at" id="atlabel"></label>
 <button id="minus" aria-label="早一分鐘">−</button><input id="at" type="time"><button id="plus" aria-label="晚一分鐘">＋</button></div>
 <div class="sub">要看的路線（按一下關閉或打開）</div>
@@ -184,7 +187,13 @@ var BL=[['頂埔',24.9602,121.4205,3],['永寧',24.9668,121.4362,2.5],['土城',
  .map(function(x){return {name:x[0],lat:x[1],lon:x[2],next:x[3]}});
 var EXIT=3,PLATFORM=4; // 出站走到站牌；進站加等車
 var mode='auto',manual=false,P=null,arrive=null; // arrive：{at,how} 預計到上車站的時間
-function footMin(m){return m*1.3/75}
+// 走路快慢：和小朋友或長者一起走就乘倍數（兩個都選取較慢的）；每部手機各自記住
+var SLOW={kid:1.5,old:1.5};
+function pace(){var s=S.slow||{};return Math.max(1,s.kid?SLOW.kid:1,s.old?SLOW.old:1)}
+function wk(m){return m?Math.max(1,Math.round(m*pace())):0}
+function footMin(m){return m*1.3/75*pace()}
+// 下樓時間：每條行程各自設定；還在起點（200 公尺內）或還沒定位時才算
+function downMin(t){return !t.down||mode!=='auto'||(arrive&&arrive.mine)||(P&&t.from&&dist(P,t.from)>200)?0:t.down}
 function station(p,max){var b=-1,d=max;BL.forEach(function(s,i){var m=dist(p,s);if(m<=d){d=m;b=i}});return b}
 function ride(a,b){var t=0;for(var i=Math.min(a,b);i<Math.max(a,b);i++)t+=BL[i].next;return t}
 var way='auto',auto=true; // auto：由定位決定用哪條行程
@@ -256,7 +265,7 @@ function pick(i){locSeq++;auto=false;way='auto';S.cur=i;info='';store();setArriv
 var FRESH=10000;
 function fresh(){var c=cache[S.cur];return trip().from&&c&&Date.now()-c.got<FRESH}
 function show(){data=cache[S.cur]||null;if(data&&Date.now()-data.got<FRESH){seq++;busy=false;err=warn='';draw()}else load()}
-function home(b){return b.at+b.ride*1000+b.walk2*60000}
+function home(b){return b.at+b.ride*1000+wk(b.walk2)*60000}
 var tripSig='';
 function drawTrips(){
   var T=$('trip'),opts=[['auto',none()?'還沒有行程':'自動'+(auto?'・'+trip().name:'')]].concat(S.trips.map(function(x,i){return [String(i),x.name]})),sig=JSON.stringify(opts);
@@ -282,13 +291,13 @@ function draw(){
     b.onclick=function(){if(on)t.off.push(r.route);else t.off.splice(t.off.indexOf(r.route),1);store();draw()};C.appendChild(b);
   });
   var now=Date.now(),bs=data.buses.filter(function(b){return b.at>now-30000&&t.off.indexOf(b.route)<0});
-  var base=arrive?Math.max(now,arrive.at):now;
-  function can(b){return b.at>=base+b.walk*60000}
+  var down=downMin(t),base=shown(),later=!down&&arrive&&arrive.at>now+60000;
+  function can(b){return b.at>=base+wk(b.walk)*60000}
   var ok=bs.filter(can).sort(function(a,b){return home(a)-home(b)||a.walk-b.walk}),f=ok[0];
   if(f){
-    top.appendChild(el('div','sub',arrive&&arrive.at>now+60000?'你到站後，最快的一班':'最快到的一班'));
+    top.appendChild(el('div','sub',later?'你到站後，最快的一班':down?'現在下樓，最快的一班':'最快到的一班'));
     top.appendChild(notYet(f,el('b','',f.route+'　'+wait(f))));
-    top.appendChild(el('div','',(f.walk?'走 '+f.walk+' 分鐘到':'')+f.board+'，'+hm(f.at)+' 上車'+(arrive&&arrive.at>now+60000?'，到站後約等 '+Math.max(0,mins(f.at-base))+' 分鐘':'')));
+    top.appendChild(el('div','',(down?'下樓 '+down+' 分鐘，':'')+(f.walk?'走 '+wk(f.walk)+' 分鐘到':'')+f.board+'，'+hm(f.at)+' 上車'+(later?'，到站後約等 '+Math.max(0,mins(f.at-base-wk(f.walk)*60000))+' 分鐘':'')));
     top.appendChild(el('div','','到'+f.alight+'下車，約 '+hm(home(f))+' 到達'));
     if(f.type)top.appendChild(carTag(f.type));
     var n=bs.filter(function(b){return !b.alt&&can(b)&&b.at>=f.at&&!(b.route===f.route&&Math.abs(home(b)-home(f))<60000)})[0];
@@ -305,7 +314,7 @@ function draw(){
     if(i)L.appendChild(el('li','gap',mins(b.at-bs[i-1].at)<1?'幾乎同時':'相差 '+mins(b.at-bs[i-1].at)+' 分鐘'));
     var li=el('li','bus'+(can(b)?'':' miss')+(soon(b)?' sched':'')),same=bs.slice(i+1).filter(function(x){return x.route===b.route})[0];
     li.appendChild(notYet(b,el('div','r',b.route)));li.appendChild(el('div','t',wait(b)));
-    var bd=el('div','sub'+(many()?' nm':''));if(many())bd.appendChild(glyph('stop',hue(b.board)));bd.appendChild(el('span','',b.board+(b.walk?'（走 '+b.walk+' 分鐘）':'')+' → '+b.alight));li.appendChild(bd);li.appendChild(el('div','sub right',hm(b.at)));
+    var bd=el('div','sub'+(many()?' nm':''));if(many())bd.appendChild(glyph('stop',hue(b.board)));bd.appendChild(el('span','',b.board+(b.walk?'（走 '+wk(b.walk)+' 分鐘）':'')+' → '+b.alight));li.appendChild(bd);li.appendChild(el('div','sub right',hm(b.at)));
     // 沒有真實人數資料，只用跟前一班的間隔推測
     var g=i?(b.at-bs[i-1].at)/60000:null,c=g==null||bs[i-1].board!==b.board?'':g<=3?'推測較空':g>=20?'推測較多人':'';
     li.appendChild(el('div','sub wide',[KIND[b.kind],same?'下一班 '+b.route+' 隔 '+mins(same.at-b.at)+' 分鐘':'',c].filter(Boolean).join('・')));
@@ -361,7 +370,7 @@ function drawStops(t,bs,ok,can){
   order.forEach(function(g,i){
     var c=bs.filter(function(b){return b.board===g.name&&can(b)}),d=el('div','stop'+(g.name===best?' best':'')),n=el('div','n');
     d.setAttribute('data-stop',g.name);var nm=el('span','nm');nm.appendChild(glyph('stop',hue(g.name)));nm.appendChild(el('span','',g.name));n.appendChild(nm);if(g.name===best&&order.length>1)n.appendChild(el('span','','建議去這站'));d.appendChild(n);
-    d.appendChild(el('div','sub',(g.walk?'走 '+g.walk+' 分鐘':'就在旁邊')+'・'+g.routes.join('、')));
+    d.appendChild(el('div','sub',(g.walk?'走 '+wk(g.walk)+' 分鐘':'就在旁邊')+'・'+g.routes.join('、')));
     var f=c.slice().sort(function(a,b){return home(a)-home(b)})[0];
     d.appendChild(el('div','',f?'趕得上：'+c.slice(0,3).map(function(b){return b.route+' '+hm(b.at)+(soon(b)?'（未發車）':'')}).join('、'):'目前沒有趕得上的車'));
     if(f)d.appendChild(el('div','sub','最快 '+hm(home(f))+' 到達'+(g.name!==best?'，比建議的晚 '+Math.max(0,mins(home(f)-home(ok[0])))+' 分鐘':'')));
@@ -525,12 +534,16 @@ $('save').onclick=function(){
 $('cancel').onclick=closeForm;
 $('del').onclick=function(){if(confirm('刪除「'+S.trips[editing].name+'」？')){S.trips.splice(editing,1);S.cur=0;info='';store();data=null;cache={};setArrive();closeForm();load()}};
 $('edit').onclick=function(){openForm(S.cur)};$('go').onclick=function(){if(fresh())show();else load(manual?P:null)};$('loc').onclick=nearest;
-function shown(){return Math.max(Date.now(),arrive.at)}
+function shown(){var n=Date.now();return Math.max(n+downMin(trip())*60000,arrive?arrive.at:n)}
 function drawArrive(t){
   if(!arrive)setArrive();
-  var off=t.off.length?'・已關 '+t.off.join('、'):'';
+  var s=S.slow||{},who=[s.kid?'小朋友':'',s.old?'長者':''].filter(Boolean).join('、'),down=downMin(t);
+  var off=(down?'・下樓 '+down+' 分鐘':'')+(who?'・和'+who+'走':'')+(t.off.length?'・已關 '+t.off.join('、'):'');
+  ['kid','old'].forEach(function(k){$(k).setAttribute('aria-pressed',!!s[k]);$(k).className=s[k]?'on':''});
+  $('down').textContent=(t.down||0)+' 分鐘';$('dless').disabled=!t.down;$('dmore').disabled=t.down>=20;
+  $('downnote').textContent=t.down&&!down?(arrive.mine?'你已自己改時間，這次不加':'你不在起點附近，這次不加'):t.from?'只算在「'+t.name+'」，在起點附近時才加':'只算在「'+t.name+'」';
   $('optsum').textContent=(!t.from?hm(shown())+' 出發':arrive.mine?hm(shown())+' 到上車站（已改）':mode==='here'?'已在上車站':arrive.known?(arrive.min?WAY[arrive.how]+'約 '+arrive.min+' 分鐘，'+hm(shown())+' 到上車站':'你在上車站附近'):info?'等待定位':'還不知道你在哪，點這裡設定')+off;
-  $('atlabel').textContent=t.from?(arrive.mine?'到站時間（已改）':arrive.known?'預計到站時間':'到站時間（未定位）'):'出發時間';
+  $('atlabel').textContent=t.from?(arrive.mine?'到站時間（已改）':down&&!arrive.min?'下樓後出發時間':arrive.known?'預計到站時間':'到站時間（未定位）'):'出發時間';
   if(document.activeElement!==$('at'))$('at').value=hm(shown());
   var W=$('way'),w=t.from&&mode!=='here'?ways(t.from):{};$('wayrow').hidden=!Object.keys(w).length;
   W.textContent='';
@@ -544,6 +557,9 @@ $('at').onchange=function(){
   if(d.getTime()<Date.now()-43200000)d.setDate(d.getDate()+1); // 過了午夜
   this.blur();shift(d.getTime());
 };
+function setDown(n){var t=trip();t.down=Math.min(20,Math.max(0,(t.down||0)+n));store();draw()}
+$('dless').onclick=function(){setDown(-1)};$('dmore').onclick=function(){setDown(1)};
+['kid','old'].forEach(function(k){$(k).onclick=function(){S.slow=S.slow||{};S.slow[k]=!S.slow[k];store();if(!arrive.mine)setArrive();draw()}});
 $('minus').onclick=function(){shift(shown()-60000)};$('plus').onclick=function(){shift(shown()+60000)};
 (function(){var m=$('mode');function o(v,t,p){var x=el('option','',t);x.value=v;p.appendChild(x)}
  o('auto','依定位',m);o('manual','自己輸入位置',m);o('here','已在站牌',m);var g=el('optgroup');g.label='在捷運上，剛過';BL.forEach(function(s,i){o(String(i),s.name,g)});m.appendChild(g);
