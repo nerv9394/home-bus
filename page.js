@@ -48,7 +48,7 @@ dialog{width:min(420px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:
 .chips button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .chips button[aria-pressed=false]{opacity:.5;text-decoration:line-through}
 ol{list-style:none;margin:0;padding:0}
-.bus{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:12px 0}.bus.miss{opacity:.45}
+.bus{display:grid;grid-template-columns:1fr auto;gap:2px 12px;padding:12px 0}.bus.miss{opacity:.45}.bus.sched .t{color:var(--sub);font-weight:500}.notyet{display:inline-block;margin-left:10px;padding:2px 9px;border:1.5px dashed var(--warn);border-radius:99px;color:var(--warn);font-size:14px;font-weight:700;line-height:1.4;vertical-align:middle;white-space:nowrap}
 .r,.t{font-size:20px;font-weight:700}.t{text-align:right;font-variant-numeric:tabular-nums}.right{text-align:right}
 .gap{display:flex;align-items:center;gap:10px;color:var(--sub);font-size:13px}
 .gap:before,.gap:after{content:"";height:1px;background:var(--line);flex:1}
@@ -129,8 +129,9 @@ function trip(){return S.trips[S.cur]||S.trips[S.cur=0]}
 function none(){return !S.trips.length}
 function hm(t){var d=new Date(t);return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
 function mins(ms){return Math.round(ms/60000)}
-var KIND={live:'即時',est:'依車輛位置推算',sched:'還沒發車，表定時間'};
-function wait(b){var m=Math.floor((b.at-Date.now())/60000);return m<1?'即將進站':m+' 分鐘'}
+var KIND={live:'即時',est:'依車輛位置推算',sched:'表定時間，可能會變'};
+function notYet(b,box){if(b.kind==='sched')box.appendChild(el('span','notyet','未發車'));return box}
+function wait(b){var m=Math.floor((b.at-Date.now())/60000);return m<1?(b.kind==='sched'?'表定已到':'即將進站'):m+' 分鐘'}
 function post(path,body,again){
   return fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
    .then(function(r){
@@ -284,7 +285,7 @@ function draw(){
   var ok=bs.filter(can).sort(function(a,b){return home(a)-home(b)||a.walk-b.walk}),f=ok[0];
   if(f){
     top.appendChild(el('div','sub',arrive&&arrive.at>now+60000?'你到站後，最快的一班':'最快到的一班'));
-    top.appendChild(el('b','',f.route+'　'+wait(f)));
+    top.appendChild(notYet(f,el('b','',f.route+'　'+wait(f))));
     top.appendChild(el('div','',(f.walk?'走 '+f.walk+' 分鐘到':'')+f.board+'，'+hm(f.at)+' 上車'+(arrive&&arrive.at>now+60000?'，到站後約等 '+Math.max(0,mins(f.at-base))+' 分鐘':'')));
     top.appendChild(el('div','','到'+f.alight+'下車，約 '+hm(home(f))+' 到達'));
     if(f.type)top.appendChild(carTag(f.type));
@@ -300,8 +301,8 @@ function draw(){
   bs=bs.filter(function(b){return !b.alt});
   bs.forEach(function(b,i){
     if(i)L.appendChild(el('li','gap',mins(b.at-bs[i-1].at)<1?'幾乎同時':'相差 '+mins(b.at-bs[i-1].at)+' 分鐘'));
-    var li=el('li','bus'+(can(b)?'':' miss')),same=bs.slice(i+1).filter(function(x){return x.route===b.route})[0];
-    li.appendChild(el('div','r',b.route));li.appendChild(el('div','t',wait(b)));
+    var li=el('li','bus'+(can(b)?'':' miss')+(b.kind==='sched'?' sched':'')),same=bs.slice(i+1).filter(function(x){return x.route===b.route})[0];
+    li.appendChild(notYet(b,el('div','r',b.route)));li.appendChild(el('div','t',wait(b)));
     li.appendChild(el('div','sub',b.board+(b.walk?'（走 '+b.walk+' 分鐘）':'')+' → '+b.alight));li.appendChild(el('div','sub right',hm(b.at)));
     // 沒有真實人數資料，只用跟前一班的間隔推測
     var g=i?(b.at-bs[i-1].at)/60000:null,c=g==null||bs[i-1].board!==b.board?'':g<=3?'推測較空':g>=20?'推測較多人':'';
@@ -361,7 +362,7 @@ function drawStops(t,bs,ok,can){
     d.id='stop'+i;n.appendChild(el('span','',(i+1)+'. '+g.name));if(g.name===best&&order.length>1)n.appendChild(el('span','','建議去這站'));d.appendChild(n);
     d.appendChild(el('div','sub',(g.walk?'走 '+g.walk+' 分鐘':'就在旁邊')+'・'+g.routes.join('、')));
     var f=c.slice().sort(function(a,b){return home(a)-home(b)})[0];
-    d.appendChild(el('div','',f?'趕得上：'+c.slice(0,3).map(function(b){return b.route+' '+hm(b.at)}).join('、'):'目前沒有趕得上的車'));
+    d.appendChild(el('div','',f?'趕得上：'+c.slice(0,3).map(function(b){return b.route+' '+hm(b.at)+(b.kind==='sched'?'（未發車）':'')}).join('、'):'目前沒有趕得上的車'));
     if(f)d.appendChild(el('div','sub','最快 '+hm(home(f))+' 到達'+(g.name!==best?'，比建議的晚 '+Math.max(0,mins(home(f)-home(ok[0])))+' 分鐘':'')));
     B.appendChild(d);
   });
