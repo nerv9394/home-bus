@@ -82,10 +82,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // 車種拿不到不影響班次，照樣部署
     const list = cars(await get(dir, "GetBusVehicleList", true).catch((e) => (console.warn(e.message), "")));
     writeFileSync(`data/${city}/cars.txt`, list.join("\n") + "\n");
-    // 暫時：對照即時檔的車種代碼
-    const look = new Map(list.map((l) => l.split("\t"))), pairs = {};
-    for (const v of await get(dir, "GetBusData")) { const k = v.CarType + ":" + (look.get(v.BusID) || "none"); pairs[k] = (pairs[k] || 0) + 1; }
-    meta["check" + city] = { n: list.length, pairs };
     meta[city] = { lines: rows.length, stops: spots.length, cars: list.length, files: Object.keys(files).length, chars: size };
   }
   writeFileSync("data/meta.json", JSON.stringify(meta));
