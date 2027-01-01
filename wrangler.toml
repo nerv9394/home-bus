@@ -2,9 +2,9 @@ name = "home-bus"
 main = "worker.js"
 compatibility_date = "2026-10-01"
 
-# 部署前下載路線和站牌，再同步 TDX 金鑰（見 scripts/）
+# 部署前下載路線、站牌和車種（見 scripts/build-data.mjs）
 [build]
-command = "node scripts/build-data.mjs && node scripts/sync-secrets.mjs"
+command = "node scripts/build-data.mjs"
 
 [assets]
 directory = "./data"

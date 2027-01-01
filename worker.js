@@ -1,5 +1,5 @@
 // 回家公車：Cloudflare Worker 後端。網頁在 page.js。
-// Secrets（可不填）：TDX_CLIENT_ID、TDX_CLIENT_SECRET。路線和站牌不用金鑰；有金鑰才有中型車、升降設備標示和到站時間備援。
+// 資料全部來自雙北公車的公開檔案，不用金鑰。
 // 行程存在使用者自己的手機瀏覽器，不存在這裡。
 import { PAGE } from "./page.js";
 import { bucket, tile } from "./grid.js";
@@ -8,63 +8,18 @@ import { ICON180, ICON512 } from "./icons.js";
 const CITIES = ["NewTaipei", "Taipei"];
 const RADIUS = 600; // 走到站牌、下車後走路，各最多幾公尺（直線）
 const LIVE_SEC = 10; // 免金鑰到站資料：10 秒內用同一份
-const ETA_SEC = 30; // 備用的 TDX 到站資料：30 秒內用同一份，少用查詢次數
-const SHAPE_SEC = 7 * 24 * 3600; // 路線站點表快取一週
 const HOP_SEC = 60; // 車輛所在那一段路的假設行車時間
 const REST_SEC = 5 * 60; // 折返時在頭站停多久的假設值
 const MAX_WAIT_SEC = 90 * 60;
 const MAX_ROUTES = 40;
 
-const TDX = "https://tdx.transportdata.tw";
-let token = { value: "", exp: 0 };
 const memo = new Map();
 
 class UserError extends Error {}
 
-async function getToken(env) {
-  if (!env.TDX_CLIENT_ID || !env.TDX_CLIENT_SECRET) throw new UserError("公車資料暫時連不上，請稍後再試");
-  if (token.value && Date.now() < token.exp) return token.value;
-  const r = await fetch(TDX + "/auth/realms/TDXConnect/protocol/openid-connect/token", {
-    method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      grant_type: "client_credentials",
-      client_id: env.TDX_CLIENT_ID.trim(),
-      client_secret: env.TDX_CLIENT_SECRET.trim(),
-    }),
-  });
-  if (!r.ok) throw new UserError("TDX 登入失敗（" + r.status + "），請檢查金鑰");
-  const j = await r.json();
-  token = { value: j.access_token, exp: Date.now() + (j.expires_in - 120) * 1000 };
-  return token.value;
-}
-
-// 查 TDX，結果快取 ttl 秒
-async function tdx(path, filter, ttl, env) {
-  const q = new URLSearchParams({ $filter: filter, $top: "6000", $format: "JSON" });
-  const url = `${TDX}/api/basic/v2/Bus/${path}?${q}`;
-  const m = memo.get(url);
-  if (m && Date.now() < m.exp) return m.data;
-  const store = ttl >= 3600 && globalThis.caches && globalThis.caches.default;
-  const hit = store && (await store.match(url));
-  let data;
-  if (hit) data = await hit.json();
-  else {
-    const r = await fetch(url, { headers: { authorization: "Bearer " + (await getToken(env)) } });
-    if (r.status === 429) throw new UserError("查詢太頻繁，請等一分鐘再按更新");
-    if (!r.ok) throw new UserError("TDX 查詢失敗（" + path.split("/")[0] + " " + r.status + "）");
-    data = await r.json();
-    data.fetchedAt = Date.now(); // 實際查詢時間，倒數要從這裡算
-    if (store) await store.put(url, new Response(JSON.stringify(data), { headers: { "cache-control": "max-age=" + ttl } }));
-  }
-  if (memo.size > 40) memo.clear();
-  memo.set(url, { data, exp: Date.now() + ttl * 1000 });
-  return data;
-}
-
-// 到站時間：先用臺北市／新北市公開檔案（免金鑰、不限次數），拿不到才用 TDX
+// 到站時間：臺北市／新北市公開檔案（免金鑰、不限次數）
 // 一定要 no-store：檔案每幾秒更新，但 Cloudflare 預設會快取 .gz，可能拿到幾小時前的
-// 檔案是全市資料，路線和站牌編號等於 TDX 的 UID 去掉前三碼
+// 檔案是全市資料，路線和站牌編號前面加三碼縣市代號，和路線資料一致
 const LIVE = { NewTaipei: "ntpcbus", Taipei: "blobbus" };
 const UID = { NewTaipei: "NWT", Taipei: "TPE" };
 async function liveEta(city, uids) {
@@ -108,35 +63,16 @@ async function getEvents(city) {
     return [];
   }
 }
-// 車牌 → 車種。size：1 大型、2 中型、3 小型；low：低地板；ramp：有斜坡或升降設備。一週查一次
-async function getFleet(city, env) {
-  const key = "https://home-bus.cache/fleet/v1/" + city, m = memo.get(key);
-  if (m && Date.now() < m.exp) return m.data;
-  const store = globalThis.caches && globalThis.caches.default;
-  let data = null;
-  try {
-    const hit = store && (await store.match(key));
-    if (hit) data = await hit.json();
-    else {
-      const r = await fetch(`${TDX}/api/basic/v2/Bus/Vehicle/City/${city}?$top=9000&$format=JSON`, { headers: { authorization: "Bearer " + (await getToken(env)) } });
-      if (!r.ok) throw new Error("fleet " + r.status);
-      data = {};
-      for (const v of await r.json()) data[v.PlateNumb] = { size: v.VehicleClass, low: v.IsLowFloor ? 1 : 0, ramp: v.HasLiftOrRamp ? 1 : 0 };
-      if (store) await store.put(key, new Response(JSON.stringify(data), { headers: { "cache-control": "max-age=" + SHAPE_SEC } }));
+// 拿不到就再試一次；還是不行就回傳空的，讓另一個縣市照常顯示
+async function getEta(city, uids) {
+  for (let n = 0; n < 2; n++) {
+    try {
+      return await liveEta(city, uids);
+    } catch (e) {
+      console.warn(city, String(e));
     }
-  } catch (e) {
-    console.warn(String(e));
   }
-  memo.set(key, { data: data || {}, exp: Date.now() + (data ? SHAPE_SEC * 1000 : 60000) });
-  return data || {};
-}
-async function getEta(city, uids, env) {
-  try {
-    return await liveEta(city, uids);
-  } catch (e) {
-    console.warn("改用 TDX：", city, String(e));
-    return tdx("EstimatedTimeOfArrival/City/" + city, uids.map((x) => `RouteUID eq '${x}'`).join(" or "), ETA_SEC, env);
-  }
+  return Object.assign([], { lost: city });
 }
 
 const name = (x) => (x && x.Zh_tw) || "";
@@ -145,7 +81,7 @@ const name = (x) => (x && x.Zh_tw) || "";
 // 部署時已由 scripts/build-data.mjs 整理成小檔案，這裡只讀需要的幾個
 const inBox = (b, lat, lon) => Math.abs(lat - b.lat) <= 0.006 && Math.abs(lon - b.lon) <= 0.007;
 const files = new Map();
-export const forget = () => files.clear(); // 測試用
+export const forget = () => (files.clear(), fleets.clear()); // 測試用
 // 只留讀完的文字。不能把還沒完成的 Promise 留給別的請求用，Workers 會出錯
 async function readFile(env, path) {
   const hit = files.get(path);
@@ -157,6 +93,19 @@ async function readFile(env, path) {
   if (files.size > 80) files.clear();
   files.set(path, text);
   return text;
+}
+// 車牌 → 車種（部署時整理）。size：1 大型、2 中型、3 小型；low：低地板；ramp：有斜坡或升降設備
+const fleets = new Map();
+async function getFleet(env, city) {
+  if (!fleets.has(city)) {
+    const out = {};
+    for (const l of (await readFile(env, city + "/cars.txt")).split("\n")) {
+      const k = l.indexOf("\t");
+      if (k > 0) out[l.slice(0, k)] = { size: +l[k + 1], low: +l[k + 2], ramp: +l[k + 3] };
+    }
+    fleets.set(city, out);
+  }
+  return fleets.get(city);
 }
 // 某個位置附近的格子：{ r: 路線編號, s: [站名, 緯度, 經度] }
 async function cellsNear(env, city, p) {
@@ -367,7 +316,7 @@ function turning(stops, k, opp, mine, back, used) {
 }
 const line = (stops) => stops.map(pos).filter(Boolean).map((p) => [+p.lat.toFixed(5), +p.lon.toFixed(5)]);
 
-// 沒有車籍資料時，照公車網的做法用車種判斷：0 一般、1 低地板（算無障礙）
+// 車牌查不到時，照公車網的做法用車種判斷：0 一般、1 低地板（算無障礙）
 const CAR = { 0: undefined, 1: { low: 1, chair: 1 } };
 export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) {
   const eta = new Map();
@@ -383,8 +332,8 @@ export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) 
     const subs = new Set(lines.filter((x) => x.uid === l.uid && x.sub).map((x) => x.sub.slice(3)));
     const mine = events.filter((v) => subs.has(String(v.RouteID)) && v.DutyStatus !== "2" && String(v.GoBack) === String(l.dir));
     const back = l.opp ? events.filter((v) => subs.has(String(v.RouteID)) && v.DutyStatus !== "2" && String(v.GoBack) === String(1 - l.dir)) : [];
+        // 認不出是哪一輛（例如還在反方向）時：路上這條線的車全都同一種，才標車種
     const typeOf = (plate, car) => fleet[plate] || CAR[car];
-    // 認不出是哪一輛（例如還在反方向）時：路上這條線的車全都同一種，才標車種
     const all = events.filter((v) => subs.has(String(v.RouteID)) && v.DutyStatus !== "2").map((v) => typeOf(v.BusID, v.CarType));
     const same = all.length && all.every((t) => t && t.low === all[0].low) ? { low: all[0].low, size: all.every((t) => t.size === all[0].size) ? all[0].size : undefined, ramp: all.every((t) => t.ramp) ? 1 : undefined, chair: all.every((t) => t.ramp || t.chair) ? 1 : undefined } : undefined;
     l.boards.forEach(({ k, d }, n) => {
@@ -483,14 +432,16 @@ async function apiPlan(body, env) {
   const etas = await Promise.all(
     CITIES.map((c) => {
       const uids = [...new Set(trips.flatMap((t) => (t.lines || []).filter((l) => l.city === c).map((l) => l.uid)))].sort().slice(0, MAX_ROUTES);
-      return uids.length ? getEta(c, uids, env) : [];
+      return uids.length ? getEta(c, uids) : [];
     })
   );
   const used = CITIES.filter((c) => trips.some((t) => (t.lines || []).some((l) => l.city === c)));
   const events = (await Promise.all(used.map(getEvents))).flat();
-  const fleet = Object.assign({}, ...(await Promise.all(used.map((c) => getFleet(c, env)))));
+  const fleet = Object.assign({}, ...(await Promise.all(used.map((c) => getFleet(env, c)))));
+  const lost = etas.filter((e) => e.lost).map((e) => ({ NewTaipei: "新北市", Taipei: "臺北市" })[e.lost]);
+  if (lost.length && lost.length >= used.length) throw new UserError("公車資料暫時連不上，請稍後再試");
   const eta = etas.flat(), updated = Math.min(Date.now(), ...etas.map((e) => e.fetchedAt || Infinity));
-  return { results: trips.map((t) => (t.near ? { near: true, buses: [], routes: [], stops: [], updated } : { ...plan(t.lines, eta, updated, events, fleet), skipped: t.skipped || [], updated })) };
+  return { results: trips.map((t) => (t.near ? { near: true, buses: [], routes: [], stops: [], updated } : { ...plan(t.lines, eta, updated, events, fleet), skipped: t.skipped || [], updated })), lost };
 }
 
 // 給 iPhone 小工具用的精簡版：GET /api/next?t=緯度,經度,緯度,經度,走路上限;…（只放站牌座標）

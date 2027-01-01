@@ -42,14 +42,26 @@ export function pack(rows, spots) {
   return files;
 }
 
-async function get(dir, file) {
+// 車輛基本資料（XML）→ 每行「車牌 大小・低地板・升降設備」
+export function cars(xml) {
+  const out = [];
+  for (const m of xml.matchAll(/<Vehicle\b([^>]*?)(?:\/>|>([\s\S]*?)<\/Vehicle>)/g)) {
+    const text = m[1] + (m[2] || ""), f = (k) => (text.match(new RegExp(`\\b${k}(?:="|>)([^"<]*)`)) || [])[1];
+    const plate = f("PlateNumb"), bit = (k) => (/^(1|true)$/i.test(f(k) || "") ? 1 : 0);
+    if (plate) out.push(`${plate.trim()}\t${/^[123]$/.test(f("VehicleClass")) ? f("VehicleClass") : 1}${bit("IsLowFloor")}${bit("HasLiftOrRamp")}`);
+  }
+  return out;
+}
+
+async function get(dir, file, raw) {
   for (let n = 1; ; n++) {
     try {
       const r = await fetch(`https://tcgbusfs.blob.core.windows.net/${dir}/${file}.gz`, { signal: AbortSignal.timeout(60000) });
       if (!r.ok) throw new Error("HTTP " + r.status);
       let b = Buffer.from(await r.arrayBuffer());
       if (b[0] === 0x1f && b[1] === 0x8b) b = gunzipSync(b);
-      return JSON.parse(b.toString("utf8").replace(/^\uFEFF/, "")).BusInfo;
+      const text = b.toString("utf8").replace(/^\uFEFF/, "");
+      return raw ? text : JSON.parse(text).BusInfo;
     } catch (e) {
       if (n === 4) throw new Error(`${dir}/${file} 下載失敗：${e.message}`);
       await new Promise((ok) => setTimeout(ok, n * 3000));
@@ -67,11 +79,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const files = pack(rows, spots), size = Object.values(files).reduce((a, x) => a + x.length, 0);
     for (const d of ["t", "r"]) mkdirSync(`data/${city}/${d}`, { recursive: true });
     for (const [k, v] of Object.entries(files)) writeFileSync(`data/${city}/${k}`, v);
-    // 暫時：看車輛檔案實際有哪些欄位和值
-    const count = (l, k) => l.reduce((o, x) => ((o[x[k]] = (o[x[k]] || 0) + 1), o), {});
-    const cars = await get(dir, "GetCarInfo"), live = await get(dir, "GetBusData");
-    meta["cars" + city] = { n: cars.length, first: cars[0], last: cars.at(-1), type: count(cars, "carType"), Type: count(cars, "CarType"), live: live[0], liveType: count(live, "CarType") };
-    meta[city] = { lines: rows.length, stops: spots.length, files: Object.keys(files).length, chars: size };
+    // 車種拿不到不影響班次，照樣部署
+    const list = cars(await get(dir, "GetBusVehicleList", true).catch((e) => (console.warn(e.message), "")));
+    writeFileSync(`data/${city}/cars.txt`, list.join("\n") + "\n");
+    // 暫時：對照即時檔的車種代碼
+    const look = new Map(list.map((l) => l.split("\t"))), pairs = {};
+    for (const v of await get(dir, "GetBusData")) { const k = v.CarType + ":" + (look.get(v.BusID) || "none"); pairs[k] = (pairs[k] || 0) + 1; }
+    meta["check" + city] = { n: list.length, pairs };
+    meta[city] = { lines: rows.length, stops: spots.length, cars: list.length, files: Object.keys(files).length, chars: size };
   }
   writeFileSync("data/meta.json", JSON.stringify(meta));
   console.log("公車路線資料", JSON.stringify(meta));
