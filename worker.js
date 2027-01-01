@@ -603,19 +603,6 @@ export default {
     const path = new URL(req.url).pathname;
     if (FILES[path]) return FILES[path]();
     const h = ROUTES[path];
-    if (path === "/api/probe3") { // 暫時：到站時間與車輛 GPS 對照
-      const n = new URL(req.url).searchParams.get("t").split(",").map(Number), A = { lat: n[0], lon: n[1] }, B = { lat: n[2], lon: n[3] }, c = "NewTaipei", out = [];
-      const [rows] = await lookupAll([c], "StopOfRoute/City/", near(A, "a") + " and " + near(B, "b"), env, (x) => openShapes(x, [[box(A), box(B)]]));
-      const lines = direct(rows, A, B, RADIUS), eta = await getEta(c, [...new Set(lines.map((l) => l.uid))].sort(), env), ev = await getEvents(c), M = new Map(eta.map((e) => [e.RouteUID + e.StopUID, e]));
-      for (const l of lines) {
-        const E2 = l.stops.map((s) => M.get(l.uid + s.StopUID) || {});
-        const cars = ev.filter((v) => l.sub === l.sub.slice(0, 3) + v.RouteID).map((v) => { let b = [-1, 1e9]; l.stops.forEach((s, k) => { const m = meters(pos(s), { lat: +v.Latitude, lon: +v.Longitude }); if (m < b[1]) b = [k, Math.round(m)]; }); return [v.BusID, "gb" + v.GoBack, "duty" + v.DutyStatus, "st" + v.BusStatus, "stop" + b[0], b[1] + "m", v.Speed, v.DataTime]; });
-        const st = l.stops.map((s) => ({ ...s, ...(M.get(l.uid + s.StopUID) || {}) })), k = l.boards[0].k;
-        out.push({ r: l.route, sub: l.sub, dir: l.dir, k, n: l.stops.length, eta: E2.slice(0, k + 3).map((e) => (e.EstimateTime != null ? Math.round(e.EstimateTime / 60) : "s" + e.StopStatus)).join(" "), cars,
-          got: busesAt(st, k, l.j).map((b) => { const f = b.kind === "sched" || !b.st ? null : findBus(st, b.st, k, ev.filter((v) => l.sub === l.sub.slice(0, 3) + v.RouteID && v.DutyStatus !== "2" && String(v.GoBack) === String(l.dir)), new Set()); return [Math.round(b.sec / 60), b.kind, "st" + b.st, f && f.plate, f && "left" + f.left]; }) });
-      }
-      return Response.json({ now: new Date(Date.now() + 288e5).toISOString().slice(11, 19), out });
-    }
     const next = path === "/api/next" && req.method === "GET";
     if (!h && !next) return new Response(PAGE, { headers: { "content-type": "text/html;charset=utf-8" } });
     if (!next && req.method !== "POST") return new Response("POST only", { status: 405 });

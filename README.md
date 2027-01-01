@@ -15,9 +15,9 @@
 
 ## 自己架設
 
-1. 在 [TDX](https://tdx.transportdata.tw/register) 註冊，取得自己的 Client Id 和 Client Secret。
-2. Fork 這個 repo，在 Cloudflare Workers 連接並部署。
-3. 在 Worker 的 Settings → Build → Variables and secrets 加入 `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`（類型選 Secret）。**不要把金鑰寫進 repo。**
+1. Fork 這個 repo，在 Cloudflare Workers 連接並部署。**不用申請金鑰就能用**，路線、站牌、到站時間和車輛位置都來自雙北的公開檔案。
+2. （可選）在 [TDX](https://tdx.transportdata.tw/register) 註冊，取得自己的 Client Id 和 Client Secret。有金鑰時，查新地點比較快，也會標出斜坡、升降設備和中小型車。
+3. 有申請的話，在 Worker 的 Settings → Build → Variables and secrets 加入 `TDX_CLIENT_ID`、`TDX_CLIENT_SECRET`（類型選 Secret）。**不要把金鑰寫進 repo。**
 4. `wrangler.toml` 的地點搜尋設定是原作者自己網站用的。先看 [NOTICE.md](NOTICE.md) 的規定，再把 `GEOCODER_UA` 換成自己的；不用就把 `GEOCODER_URL` 和 `GEOCODER_UA` 都留空。
 
 測試：`npm test`
