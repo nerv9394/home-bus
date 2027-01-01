@@ -64,17 +64,16 @@ async function writeRoads(city, rows, routes, text) {
   const add = (k, l) => (by.get(k) || by.set(k, []).get(k)).push(...l);
   for (const x of list) { const l = lines(x.wkt); add("r" + x.RouteID, l); add("n" + x.UniRouteId, l); }
   mkdirSync(`data/${city}/s`, { recursive: true });
-  const t0 = Date.now(); let ok = 0, chars = 0; const bad = [], errs = [];
+  let ok = 0; const errs = [];
   for (const x of rows) {
     const id = x.u.slice(3), all = by.get("r" + id) || by.get("n" + nid.get(id));
     const road = all && trace(all, x.t.map((s) => [s[2], s[3]]));
-    if (!road) { bad.push(x.n + "_" + x.d + (all ? ":" + all.length : ":none")); continue; }
-    const out = JSON.stringify({ p: road.p, s: road.s });
-    writeFileSync(`data/${city}/s/${x.s}_${x.d}.json`, out);
-    x.g = 1; ok++; chars += out.length; errs.push(road.err);
+    if (!road) continue;
+    writeFileSync(`data/${city}/s/${x.s}_${x.d}.json`, JSON.stringify({ p: road.p, s: road.s }));
+    x.g = 1; ok++; errs.push(road.err);
   }
   errs.sort((a, b) => a - b);
-  return { ok, of: rows.length, chars, sec: Math.round((Date.now() - t0) / 1000), mid: errs[errs.length >> 1], p95: errs[Math.floor(errs.length * 0.95)], bad: bad.slice(0, 60), raw: list.length, keys: list[0] && Object.keys(list[0]), mine: rows.filter((x) => /^(藍38|847|847區|596|889)$/.test(x.n)).map((x) => x.n + "_" + x.d + ":" + (x.g || 0)) };
+  return { ok, of: rows.length, mid: errs[errs.length >> 1] };
 }
 
 async function get(dir, file, raw) {
