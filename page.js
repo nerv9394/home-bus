@@ -56,6 +56,7 @@ ol{list-style:none;margin:0;padding:0}
 .bar div{display:flex;gap:10px;max-width:488px;margin:auto}.bar button{flex:1;min-height:50px;font-size:17px}
 h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{width:100%}
 .stop{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:8px 0;background:var(--card)}.stop.best{border:2px solid var(--go)}
+.stop.hit{background:var(--line)}.smap .mini{height:260px}
 .stop .n{display:flex;justify-content:space-between;gap:10px;font-weight:700}.stop .n span:nth-child(2){color:var(--go);white-space:nowrap}
 #ends section>button{margin:0 8px 0 0}
 .hits .main{text-align:center;margin-top:10px}
@@ -346,21 +347,41 @@ function drawStops(t,bs,ok,can){
   var by={},order=[];
   (data.stops||[]).forEach(function(x){
     if(t.off.indexOf(x.route)>=0)return;
-    if(!by[x.board]){by[x.board]={name:x.board,walk:x.walk,routes:[]};order.push(by[x.board])}
+    if(!by[x.board]){by[x.board]={name:x.board,walk:x.walk,routes:[],at:[]};order.push(by[x.board])}
     var g=by[x.board];g.walk=Math.min(g.walk,x.walk);if(g.routes.indexOf(x.route)<0)g.routes.push(x.route);
+    // 同名的站可能有幾支站牌，離得夠遠就分開標
+    if(x.lat&&!g.at.some(function(q){return dist(q,x)<25}))g.at.push({lat:x.lat,lon:x.lon});
   });
-  if(order.length<2)return;
+  if(!order.length)return;
   var B=$('stops'),best=ok[0]&&ok[0].board;B.appendChild(el('h3','','附近的上車站'));
   order.sort(function(a,b){return (b.name===best)-(a.name===best)||a.walk-b.walk});
-  order.forEach(function(g){
+  stopMap(B,t,order);
+  order.forEach(function(g,i){
     var c=bs.filter(function(b){return b.board===g.name&&can(b)}),d=el('div','stop'+(g.name===best?' best':'')),n=el('div','n');
-    n.appendChild(el('span','',g.name));if(g.name===best)n.appendChild(el('span','','建議去這站'));d.appendChild(n);
+    d.id='stop'+i;n.appendChild(el('span','',(i+1)+'. '+g.name));if(g.name===best&&order.length>1)n.appendChild(el('span','','建議去這站'));d.appendChild(n);
     d.appendChild(el('div','sub',(g.walk?'走 '+g.walk+' 分鐘':'就在旁邊')+'・'+g.routes.join('、')));
     var f=c.slice().sort(function(a,b){return home(a)-home(b)})[0];
     d.appendChild(el('div','',f?'趕得上：'+c.slice(0,3).map(function(b){return b.route+' '+hm(b.at)}).join('、'):'目前沒有趕得上的車'));
     if(f)d.appendChild(el('div','sub','最快 '+hm(home(f))+' 到達'+(g.name!==best?'，比建議的晚 '+Math.max(0,mins(home(f)-home(ok[0])))+' 分鐘':'')));
     B.appendChild(d);
   });
+}
+// 附近上車站的地圖；內容沒變就沿用，重畫時才不會閃
+var smap=null;
+function stopMap(B,t,order){
+  var L=[],o=t.from;
+  order.forEach(function(g,i){g.at.forEach(function(q){L.push({name:g.name,lat:q.lat,lon:q.lon,label:String(i+1),on:function(){return i===0},tap:function(){
+    var c=$('stop'+i);if(!c)return;c.scrollIntoView({block:'center',behavior:'smooth'});c.classList.add('hit');setTimeout(function(){c.classList.remove('hit')},1500);
+  }})})});
+  if(!L.length)return;
+  // 你離得遠（還在路上）就不標，不然地圖會縮得太小
+  var me=P&&L.some(function(x){return dist(P,x)<1200})?P:null,from=o&&!L.some(function(x){return dist(o,x)<40})?o:null;
+  if(from)L.push({name:from.name,lat:from.lat,lon:from.lon,label:'起',tap:function(){}});
+  var key=JSON.stringify([L.map(function(x){return [x.name,x.label,x.lat,x.lon]}),me&&[me.lat.toFixed(4),me.lon.toFixed(4)]]);
+  if(smap&&smap.key===key){B.appendChild(smap.el);return}
+  var d=el('div','smap');B.appendChild(d);smap={key:key,el:d};miniMap(d,L,me);
+  var tip=[from?'「起」是'+from.name:'',me?'紅點是你':''].filter(Boolean).join('，');
+  d.appendChild(el('div','sub',(tip?tip+'。':'')+'點編號看那一站的車'));
 }
 // ---- 編輯行程 ----
 function openForm(i){

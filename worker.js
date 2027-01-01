@@ -391,7 +391,7 @@ export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) 
     l.boards.forEach(({ k, d }, n) => {
       const used = new Set();
       const board = name(l.stops[k].StopName);
-      if (!stopList.some((x) => x.board === board && x.route === l.route)) stopList.push({ board, route: l.route, walk: walkMin(d) });
+      if (!stopList.some((x) => x.board === board && x.route === l.route)) stopList.push({ board, route: l.route, walk: walkMin(d), lat: l.stops[k].StopPosition?.PositionLat, lon: l.stops[k].StopPosition?.PositionLon });
       for (const b of busesAt(stops, k, l.j)) {
         // 附屬路線和跨縣市資料會重複，同號同站且時間相近就只留一筆
         let bus;
