@@ -85,7 +85,7 @@ h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{wi
 <details id="opts"><summary id="optsum"></summary>
 <div class="row"><label class="grow" for="mode">我現在</label><select id="mode"></select></div>
 <div id="where" hidden></div>
-<div id="wayrow"><div class="sub" id="waylabel">怎麼去上車站（估計）</div><div class="ways" id="way" role="group" aria-labelledby="waylabel"></div></div>
+<div id="wayrow"><div class="sub" id="waylabel">怎麼去站牌（估計，已含走路）</div><div class="ways" id="way" role="group" aria-labelledby="waylabel"></div></div>
 <div class="row"><span class="grow">預備時間<span class="sub" id="downnote"></span></span><button id="dless" aria-label="預備少一分鐘">−</button><b id="down" aria-live="polite"></b><button id="dmore" aria-label="預備多一分鐘">＋</button></div>
 <div class="row" id="swaprow"><span class="grow">轉車時間<span class="sub">捷運下車走到站牌</span></span><button id="sless" aria-label="轉車少一分鐘">−</button><b id="swap" aria-live="polite"></b><button id="smore" aria-label="轉車多一分鐘">＋</button></div>
 <div class="row"><span class="grow">一起走<span class="sub">走路時間變 1.5 倍</span></span><button id="kid">小朋友</button><button id="old">長者</button></div>
@@ -297,6 +297,7 @@ function draw(){
   var down=downMin(t),base=shown(),later=arrive&&arrive.at>now+60000;
   function can(b){return b.at>=base+wk(b.walk)*60000}
   var ok=bs.filter(can).sort(function(a,b){return home(a)-home(b)||a.walk-b.walk}),f=ok[0];
+  bestWalk=f?f.walk:(data.stops||[]).reduce(function(m,x){return Math.min(m,x.walk)},99)%99;drawWays(t);
   if(f){
     top.appendChild(el('div','sub',later?'你到站後，最快的一班':down?'現在開始準備，最快的一班':'最快到的一班'));
     top.appendChild(notYet(f,el('b','',f.route+'　'+wait(f))));
@@ -546,13 +547,18 @@ function drawArrive(t){
   $('down').textContent=(t.down||0)+' 分鐘';$('dless').disabled=!t.down;$('dmore').disabled=t.down>=20;
   $('downnote').textContent=t.down&&!down?(arrive.mine?'你已自己改時間，這次不加':mode==='here'?'已在站牌，這次不加':'已在捷運上，這次不加'):'下樓、穿鞋等，怎麼去都會加';
   var sw=t.from?swapMin(t.from):0;$('swaprow').hidden=!t.from||station(t.from,500)<0;$('swap').textContent=sw+' 分鐘';$('sless').disabled=sw<=0;$('smore').disabled=sw>=20;
-  $('optsum').textContent=(!t.from?hm(shown())+' 出發':arrive.mine?hm(shown())+' 到上車站（已改）':mode==='here'?'已在上車站':arrive.known?(arrive.min?WAY[arrive.how]+'約 '+arrive.min+' 分鐘，'+hm(shown())+' 到上車站':'你在上車站附近'):info?'等待定位':'還不知道你在哪，點這裡設定')+off;
-  $('atlabel').textContent=t.from?(arrive.mine?'到站時間（已改）':down&&!arrive.min?'預備後出發時間':arrive.known?'預計到站時間':'到站時間（未定位）'):'出發時間';
+  $('optsum').textContent=(!t.from?hm(shown())+' 出發':arrive.mine?hm(shown())+' 到'+t.from.name+'（已改）':mode==='here'?'已在上車站':arrive.known?(arrive.min?WAY[arrive.how]+'約 '+arrive.min+' 分鐘，'+hm(shown())+' 到'+t.from.name:'你在'+t.from.name+'附近'):info?'等待定位':'還不知道你在哪，點這裡設定')+off;
+  $('atlabel').textContent=t.from?(arrive.mine?'到起點時間（已改）':down&&!arrive.min?'預備後出發時間':arrive.known?'預計到起點時間':'到起點時間（未定位）'):'出發時間';
   if(document.activeElement!==$('at'))$('at').value=hm(shown());
+  drawWays(t);
+}
+// 三種方式各要幾分鐘：到起點，再加上從起點走到建議的站牌
+var bestWalk=0;
+function drawWays(t){
   var W=$('way'),w=t.from&&mode!=='here'?ways(t.from):{};$('wayrow').hidden=!Object.keys(w).length;
   W.textContent='';
   ['walk','mrt','car'].forEach(function(k){
-    var on=!arrive.mine&&arrive.how===k,b=el('button',on?'on':'',WAY[k]);b.appendChild(el('b','',w[k]==null?'—':Math.round(w[k])+' 分鐘'));
+    var on=!arrive.mine&&arrive.how===k,b=el('button',on?'on':'',WAY[k]);b.appendChild(el('b','',w[k]==null?'—':Math.round(w[k])+wk(bestWalk)+' 分鐘'));
     b.disabled=w[k]==null;b.setAttribute('aria-pressed',on);b.onclick=function(){way=k;setArrive();draw()};W.appendChild(b)});
 }
 $('at').onchange=function(){
