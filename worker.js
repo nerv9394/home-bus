@@ -1,5 +1,5 @@
 // 回家公車：Cloudflare Worker 後端。網頁在 page.js。
-// 需要的 Secrets：TDX_CLIENT_ID、TDX_CLIENT_SECRET。
+// Secrets（可不填）：TDX_CLIENT_ID、TDX_CLIENT_SECRET。沒有金鑰時全部用公開檔案。
 // 行程存在使用者自己的手機瀏覽器，不存在這裡。
 import { PAGE } from "./page.js";
 import { ICON180, ICON512 } from "./icons.js";
@@ -20,6 +20,7 @@ const memo = new Map();
 class UserError extends Error {}
 
 async function getToken(env) {
+  if (!env.TDX_CLIENT_ID || !env.TDX_CLIENT_SECRET) throw new UserError("公車資料暫時連不上，請稍後再試");
   if (token.value && Date.now() < token.exp) return token.value;
   const r = await fetch(TDX + "/auth/realms/TDXConnect/protocol/openid-connect/token", {
     method: "POST",
@@ -62,6 +63,7 @@ async function tdx(path, filter, ttl, env) {
 // 到站時間：先用臺北市／新北市公開檔案（免金鑰、不限次數），拿不到才用 TDX
 // 檔案是全市資料，路線和站牌編號等於 TDX 的 UID 去掉前三碼
 const LIVE = { NewTaipei: "ntpcbus", Taipei: "blobbus" };
+const UID = { NewTaipei: "NWT", Taipei: "TPE" };
 async function liveEta(city, uids) {
   const key = "live|" + city + "|" + uids.join(",");
   const m = memo.get(key);
@@ -133,6 +135,82 @@ async function getEta(city, uids, env) {
 }
 
 const name = (x) => (x && x.Zh_tw) || "";
+
+// ---- 公開檔案的路線與站牌（免金鑰）----
+// 檔案是全市資料，只用比對挑出需要的列，不整份解析，省運算時間。回傳格式和 TDX 相同
+async function openFile(city, file) {
+  const r = await fetch(`https://tcgbusfs.blob.core.windows.net/${LIVE[city]}/${file}.gz`, { signal: AbortSignal.timeout(12000) });
+  if (!r.ok) throw new Error(file + " " + r.status);
+  return new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text();
+}
+const STR = '"((?:[^"\\\\]|\\\\.)*)"';
+const STOP_RE = new RegExp(`"Id":(\\d+),"routeId":(\\d+),"nameZh":${STR},"nameEn":${STR},"seqNo":(\\d+),"pgp":[^,]*,"longitude":"([\\d.]+)","latitude":"([\\d.]+)","goBack":"(\\d)`, "g");
+const ROUTE_RE = new RegExp(`\\{"Id":(\\d+),"NId":[^,]*,"providerId":[^,]*,"providerName":${STR},"nameZh":${STR}[^{}]*?"pathAttributeId":(\\d+)`, "g");
+const unesc = (x) => (x.includes("\\") ? JSON.parse('"' + x + '"') : x);
+const inBox = (b, lat, lon) => Math.abs(lat - b.lat) <= 0.00601 && Math.abs(lon - b.lon) <= 0.00701;
+const box = (p) => ({ lat: Math.round(p.lat * 1000) / 1000, lon: Math.round(p.lon * 1000) / 1000 });
+
+async function openStops(city, want) {
+  const uid = UID[city], out = [];
+  for (const m of (await openFile(city, "GetStop")).matchAll(STOP_RE)) {
+    const lat = +m[7], lon = +m[6];
+    if (want.q ? m[3].includes(want.q) : inBox(want.at, lat, lon))
+      out.push({ StopUID: uid + m[1], StopName: { Zh_tw: unesc(m[3]) }, StopPosition: { PositionLat: lat, PositionLon: lon } });
+  }
+  return out;
+}
+async function openShapes(city, pairs) {
+  const uid = UID[city], rows = [], hit = new Map();
+  const [stopText, routeText, pathText] = await Promise.all(["GetStop", "GetRoute", "GetPathDetail"].map((f) => openFile(city, f)));
+  for (const m of stopText.matchAll(STOP_RE)) {
+    const lat = +m[7], lon = +m[6];
+    rows.push(m);
+    pairs.forEach(([a, b], k) => {
+      if (inBox(a, lat, lon)) hit.set(m[2], (hit.get(m[2]) || 0) | (1 << (2 * k)));
+      if (inBox(b, lat, lon)) hit.set(m[2], (hit.get(m[2]) || 0) | (2 << (2 * k)));
+    });
+  }
+  const routes = new Set([...hit].filter(([, v]) => pairs.some((_, k) => ((v >> (2 * k)) & 3) === 3)).map(([id]) => id));
+  if (!routes.size) return [];
+  const stops = new Map();
+  for (const m of rows) if (routes.has(m[2])) stops.set(m[1], { dir: +m[8], StopUID: uid + m[1], StopName: { Zh_tw: unesc(m[3]) }, StopPosition: { PositionLat: +m[7], PositionLon: +m[6] } });
+  const subs = new Map(); // 附屬路線 → 路線
+  for (const m of routeText.matchAll(ROUTE_RE)) if (routes.has(m[1])) subs.set(m[4], { id: m[1], name: unesc(m[3]) });
+  const out = new Map();
+  const ids = [...subs.keys()].join("|");
+  if (ids) for (const m of pathText.matchAll(new RegExp(`"pathAttributeId":(${ids}),"stopId":(\\d+),"sequenceNo":(\\d+)`, "g"))) {
+    const st = stops.get(m[2]), r = subs.get(m[1]);
+    if (!st) continue;
+    const { dir, ...x } = st, key = m[1] + "|" + dir;
+    if (!out.has(key)) out.set(key, { RouteUID: uid + r.id, SubRouteUID: uid + m[1], Direction: dir, RouteName: { Zh_tw: r.name }, Stops: [] });
+    out.get(key).Stops.push({ ...x, StopSequence: +m[3] + 1 });
+  }
+  return [...out.values()];
+}
+// 先看快取，再查 TDX；TDX 沒金鑰、額度用完或故障時改用公開檔案（存一天）
+async function lookup(path, filter, env, open) {
+  const key = "https://home-bus.cache/open/v1/" + encodeURIComponent(path + "?" + filter), m = memo.get(key);
+  if (m && Date.now() < m.exp) return m.data;
+  const store = globalThis.caches && globalThis.caches.default;
+  const hit = store && (await store.match(key));
+  let data = hit ? await hit.json() : null;
+  if (!data) {
+    try {
+      return await tdx(path, filter, SHAPE_SEC, env);
+    } catch (e) {
+      console.warn("改用公開檔案：", path, String(e));
+      try {
+        data = await open();
+      } catch (e2) {
+        console.warn(String(e2));
+        throw e;
+      }
+      if (store) await store.put(key, new Response(JSON.stringify(data), { headers: { "cache-control": "max-age=86400" } }));
+    }
+  }
+  memo.set(key, { data, exp: Date.now() + 3600000 });
+  return data;
+}
 const live = (s) => typeof s.EstimateTime === "number" && s.EstimateTime >= 0;
 const pos = (s) => s.StopPosition && { lat: s.StopPosition.PositionLat, lon: s.StopPosition.PositionLon };
 const walkMin = (m) => (m < 60 ? 0 : Math.max(1, Math.round((m * 1.3) / 75))); // 實際路程約直線 1.3 倍，每分鐘 75 公尺
@@ -247,6 +325,8 @@ function findBus(stops, st, k, events, used) {
     lat: best.at.lat, lon: best.at.lon, blat: b && b.lat, blon: b && b.lon };
 }
 
+// 沒有車籍資料時，照公車網的做法用車種判斷：0 一般、1 低地板（算無障礙）
+const CAR = { 0: undefined, 1: { low: 1, chair: 1 } };
 export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) {
   const eta = new Map();
   for (const e of etaRows) eta.set([e.RouteUID, e.StopUID].join("|"), e);
@@ -259,10 +339,10 @@ export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) 
     if (status !== 4) routes[l.route].off = false;
     const subs = new Set(lines.filter((x) => x.uid === l.uid && x.sub).map((x) => x.sub.slice(3)));
     const mine = events.filter((v) => subs.has(String(v.RouteID)) && v.DutyStatus !== "2" && String(v.GoBack) === String(l.dir));
-    const typeOf = (plate, car) => fleet[plate] || (String(car) === "1" ? { low: 1 } : undefined);
+    const typeOf = (plate, car) => fleet[plate] || CAR[car];
     // 認不出是哪一輛（例如還在反方向）時：路上這條線的車全都同一種，才標車種
     const all = events.filter((v) => subs.has(String(v.RouteID)) && v.DutyStatus !== "2").map((v) => typeOf(v.BusID, v.CarType));
-    const same = all.length && all.every((t) => t && t.low === all[0].low) ? { low: all[0].low, size: all.every((t) => t.size === all[0].size) ? all[0].size : undefined, ramp: all.every((t) => t.ramp) ? 1 : undefined } : undefined;
+    const same = all.length && all.every((t) => t && t.low === all[0].low) ? { low: all[0].low, size: all.every((t) => t.size === all[0].size) ? all[0].size : undefined, ramp: all.every((t) => t.ramp) ? 1 : undefined, chair: all.every((t) => t.ramp || t.chair) ? 1 : undefined } : undefined;
     l.boards.forEach(({ k, d }, n) => {
       const used = new Set();
       const board = name(l.stops[k].StopName);
@@ -317,7 +397,7 @@ async function apiPlan(body, env) {
   for (const g of parts) {
     // 排序讓同一組行程不論先後都用同一份快取
     const filter = g.map((t) => "(" + near(t.from, "a") + " and " + near(t.to, "b") + ")").sort().join(" or ");
-    const rows = await Promise.all(CITIES.map((c) => tdx("StopOfRoute/City/" + c, filter, SHAPE_SEC, env)));
+    const rows = await Promise.all(CITIES.map((c) => lookup("StopOfRoute/City/" + c, filter, env, () => openShapes(c, g.map((t) => [box(t.from), box(t.to)])))));
     for (const t of g) {
       const seen = new Set();
       // 兩縣市都有的路線，只用第一個
@@ -356,7 +436,7 @@ async function apiNext(url, env) {
     trips: results.map((p) => ({
       updated: p.updated,
       buses: p.buses.filter((b) => !b.alt).sort((a, b) => a.at - b.at).slice(0, 12).map((b) => ({
-        route: b.route, at: b.at, kind: b.kind, board: b.board, walk: b.walk, arrive: b.at + b.ride * 1000, low: b.type ? b.type.low : null, ramp: b.type && b.type.ramp ? 1 : 0,
+        route: b.route, at: b.at, kind: b.kind, board: b.board, walk: b.walk, arrive: b.at + b.ride * 1000, low: b.type ? b.type.low : null, ramp: b.type && (b.type.ramp || b.type.chair) ? 1 : 0,
       })),
     })),
   };
@@ -412,7 +492,7 @@ async function apiStops(body, env) {
   if (q.length < 2) throw new UserError("請輸入至少兩個字");
   const findStops = async () => {
     for (const c of CITIES) {
-      const stops = groupStops(await tdx("Stop/City/" + c, `contains(StopName/Zh_tw,'${q}')`, SHAPE_SEC, env)).slice(0, 8);
+      const stops = groupStops(await lookup("Stop/City/" + c, `contains(StopName/Zh_tw,'${q}')`, env, () => openStops(c, { q }))).slice(0, 8);
       if (stops.length) return stops;
     }
     return [];
@@ -472,7 +552,7 @@ async function apiNear(body, env) {
     const o = point(body.other), only = names(body.other.only), board = body.kind !== "to";
     const [from, to] = board ? [p, o] : [o, p];
     const filter = near(from, "a") + " and " + near(to, "b");
-    const rows = (await Promise.all(cities.map((c) => tdx("StopOfRoute/City/" + c, filter, SHAPE_SEC, env)))).flat();
+    const rows = (await Promise.all(cities.map((c) => lookup("StopOfRoute/City/" + c, filter, env, () => openShapes(c, [[box(from), box(to)]]))))).flat();
     for (const r of rows) {
       const stops = r.Stops.slice().sort((a, b) => a.StopSequence - b.StopSequence);
       const ok = (s) => { const q = pos(s); return q && meters(q, o) <= RADIUS && (!only || only.includes(name(s.StopName))); };
@@ -484,7 +564,7 @@ async function apiNear(body, env) {
     const a = Math.round(p.lat * 1000) / 1000, o = Math.round(p.lon * 1000) / 1000, f = (n) => n.toFixed(3);
     const L = "StopPosition/PositionLat", O = "StopPosition/PositionLon";
     const filter = `${L} ge ${f(a - 0.006)} and ${L} le ${f(a + 0.006)} and ${O} ge ${f(o - 0.007)} and ${O} le ${f(o + 0.007)}`;
-    for (const c of cities) for (const s of await tdx("Stop/City/" + c, filter, SHAPE_SEC, env)) add(s);
+    for (const c of cities) for (const s of await lookup("Stop/City/" + c, filter, env, () => openStops(c, { at: box(p) }))) add(s);
   }
   return {
     direct: !!body.other,
@@ -511,21 +591,28 @@ export default {
     const path = new URL(req.url).pathname;
     if (FILES[path]) return FILES[path]();
     const h = ROUTES[path];
-    if (path === "/api/probe") { // 暫時：看公開檔案大小與格式
-      const u = new URL(req.url), city = u.searchParams.get("c") === "t" ? "blobbus" : "ntpcbus", f = u.searchParams.get("f");
-      if (!["GetStop", "GetRoute", "GetPathDetail"].includes(f)) return new Response("no", { status: 400 });
-      const t0 = Date.now(), r = await fetch(`https://tcgbusfs.blob.core.windows.net/${city}/${f}.gz`);
-      const gz = r.headers.get("content-length"), lm = r.headers.get("last-modified");
-      const text = await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text();
-      return Response.json({ status: r.status, gz, lm, chars: text.length, ms: Date.now() - t0, head: text.slice(0, 1800), mid: text.slice(text.length >> 1, (text.length >> 1) + 900) });
+    if (path === "/api/probe") { // 暫時：比對 TDX 與公開檔案
+      const n = new URL(req.url).searchParams.get("t").split(",").map(Number), A = box({ lat: n[0], lon: n[1] }), B = box({ lat: n[2], lon: n[3] }), out = {};
+      for (const c of CITIES) {
+        const t0 = Date.now(), o = await openShapes(c, [[A, B]]), ms = Date.now() - t0;
+        let t; try { t = await tdx("StopOfRoute/City/" + c, near(A, "a") + " and " + near(B, "b"), SHAPE_SEC, env); } catch (e) { out[c] = { ms, open: o.length, err: String(e) }; continue; }
+        const sig = (r) => [name(r.RouteName), r.SubRouteUID, r.RouteUID, r.Direction].join("|"), seq = (r) => r.Stops.slice().sort((x, y) => x.StopSequence - y.StopSequence).map((x) => x.StopUID).join(",");
+        const O = new Map(o.map((r) => [sig(r), seq(r)])), T = new Map(t.map((r) => [sig(r), seq(r)]));
+        out[c] = { ms, open: O.size, tdx: T.size, same: [...T].filter(([k, v]) => O.get(k) === v).length, onlyTdx: [...T.keys()].filter((k) => !O.has(k)), onlyOpen: [...O.keys()].filter((k) => !T.has(k)),
+          diff: [...T].filter(([k, v]) => O.has(k) && O.get(k) !== v).slice(0, 4).map(([k, v]) => { const a = v.split(","), b = O.get(k).split(","); return [k, a.length, b.length, a.filter((x) => !b.includes(x)).length, b.filter((x) => !a.includes(x)).length]; }) };
+      }
+      return Response.json(out);
+    }
+    if (path === "/api/probe2") { // 暫時：完全不用金鑰跑一次
+      const t0 = Date.now(), n = new URL(req.url).searchParams.get("t").split(",").map(Number);
+      try { const p = (await apiPlan({ trips: [{ from: { lat: n[0], lon: n[1] }, to: { lat: n[2], lon: n[3] } }] }, {})).results[0]; return Response.json({ ms: Date.now() - t0, routes: p.routes, buses: p.buses.map((b) => [b.route, Math.round(b.sec / 60), b.kind, b.board, b.type]) }); }
+      catch (e) { return Response.json({ err: String(e), ms: Date.now() - t0 }); }
     }
     const next = path === "/api/next" && req.method === "GET";
     if (!h && !next) return new Response(PAGE, { headers: { "content-type": "text/html;charset=utf-8" } });
     if (!next && req.method !== "POST") return new Response("POST only", { status: 405 });
     let body, status = 200;
     try {
-      const missing = ["TDX_CLIENT_ID", "TDX_CLIENT_SECRET"].filter((k) => !env[k]);
-      if (missing.length) throw new UserError("還缺少設定：" + missing.join("、"));
       body = next ? await apiNext(new URL(req.url), env) : await h(await req.json(), env);
     } catch (e) {
       if (!(e instanceof UserError)) console.error(e);

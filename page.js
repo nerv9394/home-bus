@@ -323,8 +323,8 @@ function carIcon(t){
 }
 function carText(t){return (t.low?'無階梯':'有階梯')+(t.size===2?'・中型車':t.size===3?'・小型車':'')}
 function carTag(t){var e=el('div','car'+(t.low?' low':''));e.innerHTML=carIcon(t);e.appendChild(el('span','',carText(t)));
-  // 只有資料寫明有斜坡或升降設備才標輪椅
-  if(t.ramp){var w=el('span','wc');w.setAttribute('role','img');w.setAttribute('aria-label','有斜坡或升降設備，輪椅可上');w.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="10" cy="3.6" r="2.1" class="f"/><path d="M10 7.5v7h6.5l2.5 5.5h2M10 10.5h5.5M7.2 11.6a5.2 5.2 0 1 0 7 7"/></svg>';e.appendChild(w)}
+  // 有斜坡、升降設備，或車種是低地板（公車網也這樣標）
+  if(t.ramp||t.chair){var w=el('span','wc');w.setAttribute('role','img');w.setAttribute('aria-label',t.ramp?'有斜坡或升降設備，輪椅可上':'無障礙公車（低地板）');w.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="10" cy="3.6" r="2.1" class="f"/><path d="M10 7.5v7h6.5l2.5 5.5h2M10 10.5h5.5M7.2 11.6a5.2 5.2 0 1 0 7 7"/></svg>';e.appendChild(w)}
   return e}
 var openBus='',panel=null; // 展開中的班次；同一份資料重畫時沿用面板，地圖才不會閃
 function busPanel(b){
