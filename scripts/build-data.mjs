@@ -84,6 +84,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     // 車種拿不到不影響班次，照樣部署
     const list = cars(await get(dir, "GetBusVehicleList", true).catch((e) => (console.warn(e.message), "")));
     writeFileSync(`data/${city}/cars.txt`, list.join("\n") + "\n");
+    // 暫時：看擁擠度資料
+    {
+      const c = (l, f) => l.reduce((o, x) => { const k = f(x); o[k] = (o[k] || 0) + 1; return o; }, {}), info = {};
+      for (const n of ["BusSeatEvent", "GetBusSeatEvent", "GetBusShape"]) {
+        const r = await fetch(`https://tcgbusfs.blob.core.windows.net/${dir}/${n}.gz`);
+        info[n] = [r.status, r.headers.get("last-modified"), r.headers.get("content-length")];
+      }
+      try {
+        const t = await get(dir, "BusSeatEvent"), age = (x) => (Date.now() - Date.parse(x.DataTime.replace(" ", "T") + "+08:00")) / 60000;
+        const live = await get(dir, "GetBusData"), run = new Set(live.filter((v) => v.DutyStatus !== "2").map((v) => v.BusID)), fresh = t.filter((x) => age(x) < 15);
+        Object.assign(info, { n: t.length, first: t[0], ages: c(t, (x) => { const a = age(x); return a < 5 ? "<5" : a < 15 ? "<15" : a < 60 ? "<60" : a < 1440 ? "<1d" : "old"; }), level: c(fresh, (x) => x.Level), num: c(fresh, (x) => x.Level + ":" + Math.floor(x.RemainingNum / 5) * 5), running: run.size, match: fresh.filter((x) => run.has(x.BusID)).length, makers: c(fresh, (x) => x.ProviderID) });
+      } catch (e) { info.err = e.message; }
+      try { const s = await get(dir, "GetBusShape", true); info.shape = s.slice(0, 500); } catch (e) { info.err2 = e.message; }
+      meta["seat" + city] = info;
+    }
     meta[city] = { lines: rows.length, stops: spots.length, cars: list.length, files: Object.keys(files).length, chars: size };
   }
   writeFileSync("data/meta.json", JSON.stringify(meta));
