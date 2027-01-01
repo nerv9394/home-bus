@@ -63,6 +63,24 @@ async function getEvents(city) {
     return [];
   }
 }
+// 車上人數（只有臺北市管的公車有）：車牌 → { num, level }，level 0 舒適、1 中等、2 擁擠
+async function getSeats() {
+  const m = memo.get("seats");
+  if (m && Date.now() < m.exp) return m.data;
+  const data = {};
+  try {
+    const r = await fetch("https://tcgbusfs.blob.core.windows.net/blobbus/GetBusSeatEvent.gz", { cache: "no-store", signal: AbortSignal.timeout(4000) });
+    if (!r.ok) throw new Error("seats " + r.status);
+    for (const v of JSON.parse((await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text()).replace(/^\uFEFF/, "")).BusInfo || []) {
+      const age = Date.now() - Date.parse(String(v.DataTime).replace(" ", "T") + "+08:00");
+      if (age < 600000 && [0, 1, 2].includes(v.Level) && v.RemainingNum >= 0) data[v.BusID] = { num: v.RemainingNum, level: v.Level };
+    }
+  } catch (e) {
+    console.warn(String(e));
+  }
+  memo.set("seats", { data, exp: Date.now() + LIVE_SEC * 1000 });
+  return data;
+}
 // 拿不到就再試一次；還是不行就回傳空的，讓另一個縣市照常顯示
 async function getEta(city, uids) {
   for (let n = 0; n < 2; n++) {
@@ -81,7 +99,7 @@ const name = (x) => (x && x.Zh_tw) || "";
 // 部署時已由 scripts/build-data.mjs 整理成小檔案，這裡只讀需要的幾個
 const inBox = (b, lat, lon) => Math.abs(lat - b.lat) <= 0.006 && Math.abs(lon - b.lon) <= 0.007;
 const files = new Map();
-export const forget = () => (files.clear(), fleets.clear()); // 測試用
+export const forget = () => (files.clear(), fleets.clear(), memo.clear()); // 測試用
 // 只留讀完的文字。不能把還沒完成的 Promise 留給別的請求用，Workers 會出錯
 async function readFile(env, path) {
   const hit = files.get(path);
@@ -438,12 +456,15 @@ async function apiPlan(body, env) {
     })
   );
   const used = CITIES.filter((c) => trips.some((t) => (t.lines || []).some((l) => l.city === c)));
-  const events = (await Promise.all(used.map(getEvents))).flat();
+  const [seats, ...found] = await Promise.all([used.length ? getSeats() : {}, ...used.map(getEvents)]), events = found.flat();
   const fleet = Object.assign({}, ...(await Promise.all(used.map((c) => getFleet(env, c)))));
   const lost = etas.filter((e) => e.lost).map((e) => ({ NewTaipei: "新北市", Taipei: "臺北市" })[e.lost]);
   if (lost.length && lost.length >= used.length) throw new UserError("公車資料暫時連不上，請稍後再試");
   const eta = etas.flat(), updated = Math.min(Date.now(), ...etas.map((e) => e.fetchedAt || Infinity));
-  return { results: trips.map((t) => (t.near ? { near: true, buses: [], routes: [], stops: [], updated } : { ...plan(t.lines, eta, updated, events, fleet), skipped: t.skipped || [], updated })), lost };
+  const results = trips.map((t) => (t.near ? { near: true, buses: [], routes: [], stops: [], updated } : { ...plan(t.lines, eta, updated, events, fleet), skipped: t.skipped || [], updated }));
+  // 折返後才載客的車，現在的人數沒有參考價值
+  for (const b of results.flatMap((r) => r.buses)) if (b.bus && !b.bus.guess && !b.bus.back && seats[b.bus.plate]) b.seat = seats[b.bus.plate];
+  return { results, lost };
 }
 
 // 給 iPhone 小工具用的精簡版：GET /api/next?t=緯度,經度,緯度,經度,走路上限;…（只放站牌座標）
@@ -457,7 +478,7 @@ async function apiNext(url, env) {
     trips: results.map((p) => ({
       updated: p.updated,
       buses: p.buses.filter((b) => !b.alt && b.kind !== "turn").sort((a, b) => a.at - b.at).slice(0, 12).map((b) => ({
-        route: b.route, at: b.at, kind: b.kind, board: b.board, walk: b.walk, arrive: b.at + b.ride * 1000, low: b.type ? b.type.low : null, ramp: b.type && (b.type.ramp || b.type.chair) ? 1 : 0,
+        route: b.route, at: b.at, kind: b.kind, board: b.board, walk: b.walk, arrive: b.at + b.ride * 1000, low: b.type ? b.type.low : null, ramp: b.type && (b.type.ramp || b.type.chair) ? 1 : 0, seat: b.seat ? [b.seat.level, b.seat.num] : null,
       })),
     })),
   };

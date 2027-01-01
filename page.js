@@ -61,7 +61,7 @@ h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{wi
 .stop .n{display:flex;justify-content:space-between;gap:10px;font-weight:700}.stop .n>span:nth-child(2){color:var(--go);white-space:nowrap}
 #ends section>button{margin:0 8px 0 0}
 .hits .main{text-align:center;margin-top:10px}
-.car.guess{opacity:.6}
+.car.guess{opacity:.6}.seat{display:flex;align-items:center;gap:8px;font-size:14px;margin:2px 0;color:var(--go)}.seat svg{flex:none;fill:currentColor}.seat.s1{color:var(--warn)}.seat.s2{color:#c0142b}@media (prefers-color-scheme:dark){.seat.s2{color:#ff8a8a}}
 .wc{display:grid;place-items:center;width:26px;height:26px;border-radius:7px;background:#1f5fbf;color:#fff}.wc path{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.wc .f{fill:currentColor}
 #empty{display:none}#view.empty #empty{display:block;margin-top:32px}#empty h2{margin:0 0 8px}#view.empty>:not(#tabs):not(#empty):not(.about){display:none}.ic:disabled,#trip:disabled{opacity:.45}
 .about{margin-top:24px;color:var(--sub);font-size:13px}.about summary{padding:12px 0;cursor:pointer}.about p{margin:0 0 8px}.about a{color:inherit}
@@ -304,6 +304,7 @@ function draw(){
     top.appendChild(notYet(f,el('b','',f.route+'　'+wait(f))));
     top.appendChild(el('div','',(down&&!later?'預備 '+down+' 分鐘，':'')+(leg(f.walk)?'走 '+leg(f.walk)+' 分鐘到':'')+f.board+'，'+hm(f.at)+' 上車'+(later?'，到站後約等 '+Math.max(0,mins(f.at-base-leg(f.walk)*60000))+' 分鐘':'')));
     top.appendChild(el('div','','到'+f.alight+'下車，約 '+hm(home(f))+' 到達'));
+    if(f.seat)top.appendChild(seatTag(f.seat));
     if(f.type)top.appendChild(carTag(f.type));
     var n=bs.filter(function(b){return !b.alt&&can(b)&&b.at>=f.at&&!(b.route===f.route&&Math.abs(home(b)-home(f))<60000)})[0];
     if(n)top.appendChild(el('div','sub',mins(n.at-f.at)<1?'差不多同時還有 '+n.route:'錯過的話，再等 '+mins(n.at-f.at)+' 分鐘有 '+n.route));
@@ -320,9 +321,10 @@ function draw(){
     var li=el('li','bus'+(can(b)?'':' miss')+(soon(b)?' sched':'')),same=bs.slice(i+1).filter(function(x){return x.route===b.route})[0];
     li.appendChild(notYet(b,el('div','r',b.route)));li.appendChild(el('div','t',wait(b)));
     var bd=el('div','sub'+(many()?' nm':''));if(many())bd.appendChild(glyph('stop',hue(b.board)));bd.appendChild(el('span','',b.board+(leg(b.walk)?'（走 '+leg(b.walk)+' 分鐘）':'')+' → '+b.alight));li.appendChild(bd);li.appendChild(el('div','sub right',hm(b.at)));
-    // 沒有真實人數資料，只用跟前一班的間隔推測
-    var g=i?(b.at-bs[i-1].at)/60000:null,c=g==null||bs[i-1].board!==b.board?'':g<=3?'推測較空':g>=20?'推測較多人':'';
+    // 沒有真實人數時（新北市管的公車），只用跟前一班的間隔推測
+    var g=i?(b.at-bs[i-1].at)/60000:null,c=b.seat||g==null||bs[i-1].board!==b.board?'':g<=3?'推測較空':g>=20?'推測較多人':'';
     li.appendChild(el('div','sub wide',[KIND[b.kind],same?'下一班 '+b.route+' 隔 '+mins(same.at-b.at)+' 分鐘':'',c].filter(Boolean).join('・')));
+    if(b.seat)li.appendChild(seatTag(b.seat));
     if(b.type)li.appendChild(carTag(b.type));
     else if(b.maybe)li.appendChild(carTag(b.maybe,'多半'));
     if(b.bus){
@@ -345,6 +347,13 @@ function carIcon(t){
   if(!t.low)g+='<path d="M'+(w-10)+' '+(y+h)+'h12v4h5v4h5v3h-22z" class="step"/>';
   g+='<circle cx="13" cy="'+cy+'" r="'+r+'" class="tire"/><circle cx="'+(w-20)+'" cy="'+cy+'" r="'+r+'" class="tire"/><path d="M0 32h76" class="road"/>';
   return '<svg viewBox="0 0 76 34" width="76" height="34" aria-hidden="true">'+g+'</svg>';
+}
+// 車上人數：三個人形，越擠亮越多個
+function seatTag(s){
+  var e=el('div','wide seat s'+s.level),g='';
+  for(var i=0;i<3;i++)g+='<g transform="translate('+i*13+' 0)"'+(i>s.level?' opacity=".25"':'')+'><circle cx="6" cy="4.5" r="3"/><path d="M1 16c0-4.5 2-7 5-7s5 2.5 5 7z"/></g>';
+  e.innerHTML='<svg viewBox="0 0 38 17" width="38" height="17" aria-hidden="true">'+g+'</svg>';
+  e.appendChild(el('span','',['舒適','中等','擁擠'][s.level]+'・車上約 '+s.num+' 人'));return e;
 }
 function carText(t){return (t.low?'無階梯':'有階梯')+(t.size===2?'・中型車':t.size===3?'・小型車':'')}
 function carTag(t,pre){var e=el('div','car'+(t.low?' low':'')+(pre?' guess':''));e.innerHTML=carIcon(t);e.appendChild(el('span','',(pre||'')+carText(t)));

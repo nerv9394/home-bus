@@ -137,6 +137,7 @@ const ic = await w.fetch(new Request("http://x/icon-180.png"), {}); assert.equal
   };
   globalThis.fetch = async (u) => {
     u = String(u);
+    if (u.includes("GetBusSeatEvent")) { const at = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 19).replace("T", " "); return new Response(gzipSync(JSON.stringify({ BusInfo: [{ BusID: "Z-1", RemainingNum: 23, Level: 1, DataTime: at }, { BusID: "Z-2", RemainingNum: 5, Level: 0, DataTime: "2020-01-01 00:00:00" }] }))); }
     const f = Object.keys(files).find((x) => u.includes("ntpcbus/" + x));
     return f ? new Response(gzipSync(`{"BusInfo":[${files[f].join(",")}]}`), { headers: { "last-modified": new Date().toUTCString() } }) : new Response("", { status: 404 });
   };
@@ -155,6 +156,7 @@ const ic = await w.fetch(new Request("http://x/icon-180.png"), {}); assert.equal
   const r = (await call("/api/plan", { trips: [{ from: A, to: B }] }, e)).results[0];
   assert.deepEqual([r.buses.length, r.buses[0].route, r.buses[0].board, r.buses[0].alight, r.buses[0].type], [1, "測1", "起", "迄", { size: 2, low: 1, ramp: 1 }]);
   assert.equal(r.routes.length, 1); // 測2 不到下車站
+  assert.deepEqual(r.buses[0].seat, { num: 23, level: 1 }); // 車上人數
   assert.equal((await call("/api/stops", { q: "中中" }, e)).stops.length, 0);
   assert.match((await call("/api/stops", { q: "迄迄" }, { ASSETS: (forget(), { fetch: async () => new Response("", { status: 500 }) }) })).error, /出錯/);
 }
