@@ -67,6 +67,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const files = pack(rows, spots), size = Object.values(files).reduce((a, x) => a + x.length, 0);
     for (const d of ["t", "r"]) mkdirSync(`data/${city}/${d}`, { recursive: true });
     for (const [k, v] of Object.entries(files)) writeFileSync(`data/${city}/${k}`, v);
+    // 暫時：看車輛檔案實際有哪些欄位和值
+    const count = (l, k) => l.reduce((o, x) => ((o[x[k]] = (o[x[k]] || 0) + 1), o), {});
+    const cars = await get(dir, "GetCarInfo"), live = await get(dir, "GetBusData");
+    meta["cars" + city] = { n: cars.length, first: cars[0], last: cars.at(-1), type: count(cars, "carType"), Type: count(cars, "CarType"), live: live[0], liveType: count(live, "CarType") };
     meta[city] = { lines: rows.length, stops: spots.length, files: Object.keys(files).length, chars: size };
   }
   writeFileSync("data/meta.json", JSON.stringify(meta));
