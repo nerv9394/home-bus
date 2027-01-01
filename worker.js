@@ -61,6 +61,7 @@ async function tdx(path, filter, ttl, env) {
 }
 
 // 到站時間：先用臺北市／新北市公開檔案（免金鑰、不限次數），拿不到才用 TDX
+// 一定要 no-store：檔案每幾秒更新，但 Cloudflare 預設會快取 .gz，可能拿到幾小時前的
 // 檔案是全市資料，路線和站牌編號等於 TDX 的 UID 去掉前三碼
 const LIVE = { NewTaipei: "ntpcbus", Taipei: "blobbus" };
 const UID = { NewTaipei: "NWT", Taipei: "TPE" };
@@ -68,7 +69,7 @@ async function liveEta(city, uids) {
   const key = "live|" + city + "|" + uids.join(",");
   const m = memo.get(key);
   if (m && Date.now() < m.exp) return m.data;
-  const r = await fetch(`https://tcgbusfs.blob.core.windows.net/${LIVE[city]}/GetEstimateTime.gz`, { signal: AbortSignal.timeout(6000) });
+  const r = await fetch(`https://tcgbusfs.blob.core.windows.net/${LIVE[city]}/GetEstimateTime.gz`, { cache: "no-store", signal: AbortSignal.timeout(6000) });
   if (!r.ok) throw new Error("live " + r.status);
   const made = Date.parse(r.headers.get("last-modified"));
   if (!(Date.now() - made < 180000)) throw new Error("live stale"); // 超過三分鐘沒更新就不用
@@ -93,9 +94,11 @@ async function getEvents(city) {
   const key = "events|" + city, m = memo.get(key);
   if (m && Date.now() < m.exp) return m.data;
   try {
-    const r = await fetch(`https://tcgbusfs.blob.core.windows.net/${LIVE[city]}/GetBusData.gz`, { signal: AbortSignal.timeout(5000) });
+    const r = await fetch(`https://tcgbusfs.blob.core.windows.net/${LIVE[city]}/GetBusData.gz`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
     if (!r.ok) throw new Error("events " + r.status);
-    const data = JSON.parse((await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text()).replace(/^\uFEFF/, "")).BusInfo || [];
+    const all = JSON.parse((await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text()).replace(/^\uFEFF/, "")).BusInfo || [];
+    const old = (v) => v.DataTime && Date.now() - Date.parse(v.DataTime.replace(" ", "T") + "+08:00") > 150000; // 太久沒回報的車不用
+    const data = all.filter((v) => !old(v));
     memo.set(key, { data, exp: Date.now() + LIVE_SEC * 1000 });
     return data;
   } catch (e) {
@@ -324,12 +327,13 @@ function findBus(stops, st, k, events, used) {
     if (!here) continue;
     // 再選站序最接近推算位置的車
     const off = Math.abs(here.idx - (st - 1));
+    if (off > 3) continue; // 差太多就是別的車，寧可不顯示
     if (!best || off < best.off || (off === best.off && here.m < best.m)) best = { ...here, off, v, at };
   }
   if (!best) return undefined;
   used.add(best.v.BusID);
   const b = pos(stops[k]);
-  return { plate: best.v.BusID, car: String(best.v.CarType), at: name(stops[best.idx].StopName), left: k - best.idx,
+  return { t: String(best.v.DataTime || "").slice(11, 16), plate: best.v.BusID, car: String(best.v.CarType), at: name(stops[best.idx].StopName), left: k - best.idx,
     lat: best.at.lat, lon: best.at.lon, blat: b && b.lat, blon: b && b.lon };
 }
 
@@ -611,18 +615,6 @@ export default {
           got: busesAt(st, k, l.j).map((b) => { const f = b.kind === "sched" || !b.st ? null : findBus(st, b.st, k, ev.filter((v) => l.sub === l.sub.slice(0, 3) + v.RouteID && v.DutyStatus !== "2" && String(v.GoBack) === String(l.dir)), new Set()); return [Math.round(b.sec / 60), b.kind, "st" + b.st, f && f.plate, f && "left" + f.left]; }) });
       }
       return Response.json({ now: new Date(Date.now() + 288e5).toISOString().slice(11, 19), out });
-    }
-    if (path === "/api/probe4") { // 暫時：公開檔案新舊
-      const out = {}, now = Date.now();
-      for (const f of ["GetBusData", "GetBusEvent", "GetEstimateTime"]) for (const [k, q, o] of [["plain", "", {}], ["nostore", "", { cache: "no-store" }], ["bust", "?t=" + now, {}]]) {
-        try {
-          const r = await fetch(`https://tcgbusfs.blob.core.windows.net/ntpcbus/${f}.gz${q}`, o), h = (x) => r.headers.get(x);
-          out[f + " " + k] = [r.status, "檔案 " + Math.round((now - Date.parse(h("last-modified"))) / 1000) + " 秒前", h("cf-cache-status"), h("age"), h("cache-control")];
-          if (f === "GetBusData" && k === "bust") { const ts = [...(await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text()).matchAll(/"DataTime":"([^"]+)"/g)].map((m) => (now + 288e5 - Date.parse(m[1].replace(" ", "T") + "Z")) / 1000).sort((x, y) => x - y); out.gpsAge = [ts[0], ts[ts.length >> 1], ts[(ts.length * 0.9) | 0]].map(Math.round); }
-          else await r.body.cancel();
-        } catch (e) { out[f + " " + k] = String(e); }
-      }
-      return Response.json(out);
     }
     const next = path === "/api/next" && req.method === "GET";
     if (!h && !next) return new Response(PAGE, { headers: { "content-type": "text/html;charset=utf-8" } });

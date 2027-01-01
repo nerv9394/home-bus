@@ -334,7 +334,7 @@ var openBus='',panel=null; // 展開中的班次；同一份資料重畫時沿�
 function busPanel(b){
   var key=openBus+'|'+data.updated;if(panel&&panel.key===key)return panel.el;
   var v=b.bus,d=el('div','wide panel');
-  d.appendChild(el('div','',v.left?'在 '+v.at+' 附近，還有 '+v.left+' 站':'已經到你的站附近'));
+  d.appendChild(el('div','',(v.left?'在 '+v.at+' 附近，還有 '+v.left+' 站':'已經到你的站附近')+(v.t?'（'+v.t+' 的位置）':'')));
   d.appendChild(el('div','sub','車牌 '+v.plate+(v.type&&v.type.ramp!=null?(v.type.ramp?'・有斜坡或升降設備':'・沒有斜坡設備'):'')));
   if(v.lat&&v.blat){miniMap(d,[{name:'公車',lat:v.lat,lon:v.lon,label:'車',on:function(){return true},tap:function(){}},{name:b.board,lat:v.blat,lon:v.blon,label:'站',tap:function(){}}]);d.appendChild(el('div','sub',hm(data.updated)+' 的位置，按「更新班次」會跟著動'))}
   panel={key:key,el:d};return d;
