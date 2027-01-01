@@ -56,8 +56,8 @@ ol{list-style:none;margin:0;padding:0}
 .bar div{display:flex;gap:10px;max-width:488px;margin:auto}.bar button{flex:1;min-height:50px;font-size:17px}
 h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{width:100%}
 .stop{border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin:8px 0;background:var(--card)}.stop.best{border:2px solid var(--go)}
-.stop.hit{background:var(--line)}.smap .mini{height:260px}
-.stop .n{display:flex;justify-content:space-between;gap:10px;font-weight:700}.stop .n span:nth-child(2){color:var(--go);white-space:nowrap}
+.stop.hit{background:var(--line)}#smap .mini{height:min(56vh,420px)}#smapx{width:100%}.hrow{display:flex;align-items:center;justify-content:space-between;margin-top:20px}.hrow h3{margin:0}.mapopen{display:flex;align-items:center;gap:8px}.nm{display:flex;align-items:center;gap:8px;min-width:0}.pin{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;flex:none}.pin svg{display:block;fill:none;stroke:#fff;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}.sub .pin{width:20px;height:20px}.sub .pin svg{width:13px;height:13px}.num.pinned{background:none;border:0}.pinned .pin{width:28px;height:28px;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.4)}.cap{position:absolute;top:28px;left:50%;transform:translateX(-50%);padding:0 6px;border-radius:6px;background:rgba(255,255,255,.92);color:#17211b;font:600 12px/18px system-ui;white-space:nowrap}
+.stop .n{display:flex;justify-content:space-between;gap:10px;font-weight:700}.stop .n>span:nth-child(2){color:var(--go);white-space:nowrap}
 #ends section>button{margin:0 8px 0 0}
 .hits .main{text-align:center;margin-top:10px}
 .car.guess{opacity:.6}
@@ -110,6 +110,7 @@ h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{wi
 <div class="mapbar"><div class="sub" id="maperr" role="status"></div><div class="sub">拖動地圖，讓紅色十字對準位置</div>
 <div class="row"><button id="mapno">取消</button><button class="main grow" id="mapuse">用這個位置</button></div></div></dialog>
 <dialog id="share" aria-labelledby="sharet"><h2 id="sharet"></h2><div id="shareb"></div></dialog>
+<dialog id="smap" aria-labelledby="smapt"><h2 id="smapt">附近的上車站</h2><div id="smapb"></div><button class="main" id="smapx" type="button">關閉</button></dialog>
 <dialog id="perm" aria-labelledby="permt">
 <h2 id="permt">請開啟定位</h2>
 <p>開啟後才能自動找最近的上車點。先按「再試一次」，有跳出詢問就選<strong>允許</strong>。</p>
@@ -304,7 +305,7 @@ function draw(){
     if(i)L.appendChild(el('li','gap',mins(b.at-bs[i-1].at)<1?'幾乎同時':'相差 '+mins(b.at-bs[i-1].at)+' 分鐘'));
     var li=el('li','bus'+(can(b)?'':' miss')+(soon(b)?' sched':'')),same=bs.slice(i+1).filter(function(x){return x.route===b.route})[0];
     li.appendChild(notYet(b,el('div','r',b.route)));li.appendChild(el('div','t',wait(b)));
-    li.appendChild(el('div','sub',b.board+(b.walk?'（走 '+b.walk+' 分鐘）':'')+' → '+b.alight));li.appendChild(el('div','sub right',hm(b.at)));
+    var bd=el('div','sub'+(many()?' nm':''));if(many())bd.appendChild(glyph('stop',hue(b.board)));bd.appendChild(el('span','',b.board+(b.walk?'（走 '+b.walk+' 分鐘）':'')+' → '+b.alight));li.appendChild(bd);li.appendChild(el('div','sub right',hm(b.at)));
     // 沒有真實人數資料，只用跟前一班的間隔推測
     var g=i?(b.at-bs[i-1].at)/60000:null,c=g==null||bs[i-1].board!==b.board?'':g<=3?'推測較空':g>=20?'推測較多人':'';
     li.appendChild(el('div','sub wide',[KIND[b.kind],same?'下一班 '+b.route+' 隔 '+mins(same.at-b.at)+' 分鐘':'',c].filter(Boolean).join('・')));
@@ -342,7 +343,7 @@ function busPanel(b){
   var v=b.bus,d=el('div','wide panel');
   d.appendChild(el('div','',(v.guess?'可能是這輛：':'')+(v.wait?'在頭站 '+v.at+' 等發車，離你 '+v.left+' 站':v.back?'還在對向，'+v.at+' 附近，折返後再 '+v.left+' 站到':v.left?'在 '+v.at+' 附近，還有 '+v.left+' 站':b.at-data.updated>120000?'在 '+v.at+' 附近，等發車':'已經到你的站附近')+(v.t?'（'+v.t+' 的位置）':'')));
   d.appendChild(el('div','sub','車牌 '+v.plate+(v.type&&v.type.ramp!=null?(v.type.ramp?'・有斜坡或升降設備':'・沒有斜坡設備'):'')));
-  if(v.lat&&v.blat){miniMap(d,[{name:'公車',lat:v.lat,lon:v.lon,label:'車',on:function(){return true},tap:function(){}},{name:b.board,lat:v.blat,lon:v.blon,label:'站',tap:function(){}}].concat(v.path&&v.ride>1?[{name:b.alight,lat:v.path[v.path.length-1][0],lon:v.path[v.path.length-1][1],label:'下',tap:function(){}}]:[]),null,v);d.appendChild(el('div','sub','實線是車到你的站，虛線是你搭的路段。線是站牌相連，不是實際道路。按「更新班次」車會跟著動'))}
+  if(v.lat&&v.blat){miniMap(d,[{name:'公車',lat:v.lat,lon:v.lon,icon:'bus',color:'#1f5fbf',cap:b.route,tap:function(){}},{name:b.board,lat:v.blat,lon:v.blon,icon:'stop',color:hue(b.board),cap:b.board,tap:function(){}}].concat(v.path&&v.ride>1?[{name:b.alight,lat:v.path[v.path.length-1][0],lon:v.path[v.path.length-1][1],icon:'flag',color:'#4a5550',cap:b.alight,tap:function(){}}]:[]),null,v);d.appendChild(el('div','sub','實線是車到你的站，虛線是你搭的路段。線是站牌相連，不是實際道路。按「更新班次」車會跟著動'))}
   panel={key:key,el:d};return d;
 }
 function drawStops(t,bs,ok,can){
@@ -355,12 +356,11 @@ function drawStops(t,bs,ok,can){
     if(x.lat&&!g.at.some(function(q){return dist(q,x)<25}))g.at.push({lat:x.lat,lon:x.lon});
   });
   if(!order.length)return;
-  var B=$('stops'),best=ok[0]&&ok[0].board;B.appendChild(el('h3','','附近的上車站'));
+  var B=$('stops'),best=ok[0]&&ok[0].board;var H=el('div','hrow'),mb=mapBtn(t,order);H.appendChild(el('h3','','附近的上車站'));if(mb)H.appendChild(mb);B.appendChild(H);
   order.sort(function(a,b){return (b.name===best)-(a.name===best)||a.walk-b.walk});
-  stopMap(B,t,order);
   order.forEach(function(g,i){
     var c=bs.filter(function(b){return b.board===g.name&&can(b)}),d=el('div','stop'+(g.name===best?' best':'')),n=el('div','n');
-    d.id='stop'+i;n.appendChild(el('span','',(i+1)+'. '+g.name));if(g.name===best&&order.length>1)n.appendChild(el('span','','建議去這站'));d.appendChild(n);
+    d.setAttribute('data-stop',g.name);var nm=el('span','nm');nm.appendChild(glyph('stop',hue(g.name)));nm.appendChild(el('span','',g.name));n.appendChild(nm);if(g.name===best&&order.length>1)n.appendChild(el('span','','建議去這站'));d.appendChild(n);
     d.appendChild(el('div','sub',(g.walk?'走 '+g.walk+' 分鐘':'就在旁邊')+'・'+g.routes.join('、')));
     var f=c.slice().sort(function(a,b){return home(a)-home(b)})[0];
     d.appendChild(el('div','',f?'趕得上：'+c.slice(0,3).map(function(b){return b.route+' '+hm(b.at)+(soon(b)?'（未發車）':'')}).join('、'):'目前沒有趕得上的車'));
@@ -368,22 +368,30 @@ function drawStops(t,bs,ok,can){
     B.appendChild(d);
   });
 }
-// 附近上車站的地圖；內容沒變就沿用，重畫時才不會閃
-var smap=null;
-function stopMap(B,t,order){
-  var L=[],o=t.from;
-  order.forEach(function(g,i){g.at.forEach(function(q){L.push({name:g.name,lat:q.lat,lon:q.lon,label:String(i+1),on:function(){return i===0},tap:function(){
-    var c=$('stop'+i);if(!c)return;c.scrollIntoView({block:'center',behavior:'smooth'});c.classList.add('hit');setTimeout(function(){c.classList.remove('hit')},1500);
+// 每個上車站一個顏色，清單、卡片、地圖都一樣
+var HUE=['#0b6b43','#6b3fc4','#b4480a','#b01e68','#0b6a86','#5b5f12'];
+var GLYPH={stop:'<rect x="5" y="2.5" width="14" height="10" rx="2"/><path d="M12 12.5V22M8.5 22h7M8.5 7.5h7"/>',bus:'<rect x="5" y="4" width="14" height="13" rx="2"/><path d="M5 11h14M8 17v3M16 17v3"/>',home:'<path d="M4 11l8-7 8 7M6 10v10h12V10"/>',me:'<circle cx="12" cy="7" r="3.5"/><path d="M5 20c0-4 3-6.5 7-6.5s7 2.5 7 6.5"/>',flag:'<path d="M6 21V4c4-2 7 2 12 0v9c-5 2-8-2-12 0"/>'};
+function glyph(k,color){var e=el('span','pin');e.style.background=color;e.innerHTML='<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">'+GLYPH[k]+'</svg>';return e}
+function hue(board){var n=[];(data&&data.stops||[]).forEach(function(x){if(n.indexOf(x.board)<0)n.push(x.board)});return HUE[Math.max(0,n.indexOf(board))%HUE.length]}
+function many(){var s=data&&data.stops||[];return s.some(function(x){return x.board!==s[0].board})}
+// 附近上車站的地圖：按了才彈出
+function mapBtn(t,order){
+  if(!order.some(function(g){return g.at.length}))return null;
+  var b=el('button','mapopen');b.type='button';b.appendChild(glyph('stop','#0b6b43'));b.appendChild(el('span','','看地圖'));
+  b.onclick=function(){stopMap(t,order)};return b;
+}
+function stopMap(t,order){
+  var L=[],o=t.from,D=$('smap'),B=$('smapb');
+  order.forEach(function(g){g.at.forEach(function(q){L.push({name:g.name,cap:g.name,lat:q.lat,lon:q.lon,icon:'stop',color:hue(g.name),tap:function(){
+    D.close();var c=document.querySelector('[data-stop="'+CSS.escape(g.name)+'"]');if(!c)return;c.scrollIntoView({block:'center',behavior:'smooth'});c.classList.add('hit');setTimeout(function(){c.classList.remove('hit')},1500);
   }})})});
-  if(!L.length)return;
   // 你離得遠（還在路上）就不標，不然地圖會縮得太小
-  var me=P&&L.some(function(x){return dist(P,x)<1200})?P:null,from=o&&!L.some(function(x){return dist(o,x)<40})?o:null;
-  if(from)L.push({name:from.name,lat:from.lat,lon:from.lon,label:'起',tap:function(){}});
-  var key=JSON.stringify([L.map(function(x){return [x.name,x.label,x.lat,x.lon]}),me?[me.lat.toFixed(4),me.lon.toFixed(4)]:!!P]);
-  if(smap&&smap.key===key){B.appendChild(smap.el);return}
-  var d=el('div','smap');B.appendChild(d);smap={key:key,el:d};miniMap(d,L,me);
-  var tip=[from?'「起」是行程設定的起點（'+from.name+'）':'',me?'紅點是你現在的位置':P?'你離這裡較遠，沒有標出':'還沒有你的定位'].filter(Boolean).join('，');
-  d.appendChild(el('div','sub',(tip?tip+'。':'')+'點編號看那一站的車'));
+  var near=P&&L.some(function(x){return dist(P,x)<1200});
+  if(o&&!L.some(function(x){return dist(o,x)<40})&&!(near&&dist(P,o)<150))L.push({name:o.name,cap:'設定的起點',lat:o.lat,lon:o.lon,icon:'home',color:'#4a5550',tap:function(){}});
+  if(near)L.push({name:'你',cap:'你',lat:P.lat,lon:P.lon,icon:'me',color:'#c0142b',tap:function(){}});
+  B.textContent='';if(!D.open)D.showModal();
+  miniMap(B,L);
+  B.appendChild(el('p','sub',(near?'':P?'你離這裡較遠，所以沒有標出。':'還沒有你的定位，所以沒有標出。')+'點站牌看那一站的車'));
 }
 // ---- 編輯行程 ----
 function openForm(i){
@@ -479,6 +487,7 @@ function mapPick(start,done){
   },function(e){$('maperr').textContent=e.message});
 }
 // 清單上方的小地圖：編號對應清單，點編號等於點那一項。不能拖動，才不會卡住頁面捲動
+function pinned(x){var e=el('div');e.appendChild(glyph(x.icon,x.color));e.appendChild(el('span','cap',x.cap));return e}
 function miniMap(box,list,center,way){
   var m=el('div','mini');box.appendChild(m);var marks=[];
   function paint(){marks.forEach(function(k,i){var e=k.getElement();if(e)e.classList.toggle('on',!!(list[i].on&&list[i].on()))})}
@@ -495,15 +504,16 @@ function miniMap(box,list,center,way){
     if(way&&way.path){
       // 先對準車和你的站；按鈕切換看全程
       var near=[[way.lat,way.lon],[way.blat,way.blon]].concat(way.path.slice(0,way.path.length-way.ride+1)),sw=el('button','full','看全程');
-      function fit(){M.fitBounds(wholeWay?pts:near,{padding:[34,34],maxZoom:16,animate:false});sw.textContent=wholeWay?'看車的位置':'看全程'}
+      function fit(){M.fitBounds(wholeWay?pts:near,{paddingTopLeft:[48,26],paddingBottomRight:[48,50],maxZoom:16,animate:false});sw.textContent=wholeWay?'看車的位置':'看全程'}
       sw.type='button';sw.onclick=function(){wholeWay=!wholeWay;fit()};m.parentNode.insertBefore(sw,m.nextSibling);fit();
-    }else M.fitBounds(pts,{padding:[22,22],maxZoom:17});
+    }else M.fitBounds(pts,list[0].icon?{paddingTopLeft:[56,26],paddingBottomRight:[56,56],maxZoom:17}:{padding:[22,22],maxZoom:17});
     if(center)L.marker([center.lat,center.lon],{interactive:false,keyboard:false,icon:L.divIcon({className:'here',iconSize:[16,16]})}).addTo(M);
-    list.forEach(function(x,i){var k=L.marker([x.lat,x.lon],{title:x.name,icon:L.divIcon({className:'num',html:x.label||String(i+1),iconSize:[26,26]}),zIndexOffset:-i}).addTo(M);k.on('click',x.tap);marks.push(k)});
+    list.forEach(function(x,i){var k=L.marker([x.lat,x.lon],{title:x.name,icon:x.icon?L.divIcon({className:'num pinned',html:pinned(x),iconSize:[28,28]}):L.divIcon({className:'num',html:String(i+1),iconSize:[26,26]}),zIndexOffset:-i}).addTo(M);k.on('click',x.tap);marks.push(k)});
     paint();
   },function(){m.remove()});
   return paint;
 }
+$('smapx').onclick=function(){$('smap').close()};
 $('save').onclick=function(){
   // 勾了車站但沒按「用選取的」就存檔，也算數
   for(var u;(u=document.querySelector('#ends [data-sel="1"]'));)u.click();
