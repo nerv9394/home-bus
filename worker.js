@@ -599,22 +599,18 @@ export default {
     const path = new URL(req.url).pathname;
     if (FILES[path]) return FILES[path]();
     const h = ROUTES[path];
-    if (path === "/api/probe") { // 暫時：比對 TDX 與公開檔案
-      const n = new URL(req.url).searchParams.get("t").split(",").map(Number), A = box({ lat: n[0], lon: n[1] }), B = box({ lat: n[2], lon: n[3] }), out = {};
-      for (const c of CITIES) {
-        const t0 = Date.now(), o = await openShapes(c, [[A, B]]), ms = Date.now() - t0;
-        let t; try { t = await tdx("StopOfRoute/City/" + c, near(A, "a") + " and " + near(B, "b"), SHAPE_SEC, env); } catch (e) { out[c] = { ms, open: o.length, err: String(e) }; continue; }
-        const sig = (r) => [name(r.RouteName), r.SubRouteUID, r.RouteUID, r.Direction].join("|"), seq = (r) => r.Stops.slice().sort((x, y) => x.StopSequence - y.StopSequence).map((x) => x.StopUID).join(",");
-        const O = new Map(o.map((r) => [sig(r), seq(r)])), T = new Map(t.map((r) => [sig(r), seq(r)]));
-        out[c] = { ms, open: O.size, tdx: T.size, same: [...T].filter(([k, v]) => O.get(k) === v).length, onlyTdx: [...T.keys()].filter((k) => !O.has(k)), onlyOpen: [...O.keys()].filter((k) => !T.has(k)),
-          diff: [...T].filter(([k, v]) => O.has(k) && O.get(k) !== v).slice(0, 4).map(([k, v]) => { const a = v.split(","), b = O.get(k).split(","); return [k, a.length, b.length, a.filter((x) => !b.includes(x)).length, b.filter((x) => !a.includes(x)).length]; }) };
+    if (path === "/api/probe3") { // 暫時：到站時間與車輛 GPS 對照
+      const n = new URL(req.url).searchParams.get("t").split(",").map(Number), A = { lat: n[0], lon: n[1] }, B = { lat: n[2], lon: n[3] }, c = "NewTaipei", out = [];
+      const [rows] = await lookupAll([c], "StopOfRoute/City/", near(A, "a") + " and " + near(B, "b"), env, (x) => openShapes(x, [[box(A), box(B)]]));
+      const lines = direct(rows, A, B, RADIUS), eta = await getEta(c, [...new Set(lines.map((l) => l.uid))].sort(), env), ev = await getEvents(c), M = new Map(eta.map((e) => [e.RouteUID + e.StopUID, e]));
+      for (const l of lines) {
+        const E2 = l.stops.map((s) => M.get(l.uid + s.StopUID) || {});
+        const cars = ev.filter((v) => l.sub === l.sub.slice(0, 3) + v.RouteID).map((v) => { let b = [-1, 1e9]; l.stops.forEach((s, k) => { const m = meters(pos(s), { lat: +v.Latitude, lon: +v.Longitude }); if (m < b[1]) b = [k, Math.round(m)]; }); return [v.BusID, "gb" + v.GoBack, "duty" + v.DutyStatus, "st" + v.BusStatus, "stop" + b[0], b[1] + "m", v.Speed, v.DataTime]; });
+        const st = l.stops.map((s) => ({ ...s, ...(M.get(l.uid + s.StopUID) || {}) })), k = l.boards[0].k;
+        out.push({ r: l.route, sub: l.sub, dir: l.dir, k, n: l.stops.length, eta: E2.slice(0, k + 3).map((e) => (e.EstimateTime != null ? Math.round(e.EstimateTime / 60) : "s" + e.StopStatus)).join(" "), cars,
+          got: busesAt(st, k, l.j).map((b) => { const f = b.kind === "sched" || !b.st ? null : findBus(st, b.st, k, ev.filter((v) => l.sub === l.sub.slice(0, 3) + v.RouteID && v.DutyStatus !== "2" && String(v.GoBack) === String(l.dir)), new Set()); return [Math.round(b.sec / 60), b.kind, "st" + b.st, f && f.plate, f && "left" + f.left]; }) });
       }
-      return Response.json(out);
-    }
-    if (path === "/api/probe2") { // 暫時：完全不用金鑰跑一次
-      const t0 = Date.now(), n = new URL(req.url).searchParams.get("t").split(",").map(Number);
-      try { const p = (await apiPlan({ trips: [{ from: { lat: n[0], lon: n[1] }, to: { lat: n[2], lon: n[3] } }] }, {})).results[0]; return Response.json({ ms: Date.now() - t0, routes: p.routes, buses: p.buses.map((b) => [b.route, Math.round(b.sec / 60), b.kind, b.board, b.type]) }); }
-      catch (e) { return Response.json({ err: String(e), ms: Date.now() - t0 }); }
+      return Response.json({ now: new Date(Date.now() + 288e5).toISOString().slice(11, 19), out });
     }
     const next = path === "/api/next" && req.method === "GET";
     if (!h && !next) return new Response(PAGE, { headers: { "content-type": "text/html;charset=utf-8" } });
