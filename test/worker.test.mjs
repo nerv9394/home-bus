@@ -21,6 +21,12 @@ assert.deepEqual(vb.map((b) => b.bus && [b.bus.plate, b.bus.at, b.bus.left]), [[
 vb = plan(sl, ve, Date.now(), [ev({ BusID: "P1", Latitude: "25.088", GoBack: "1" })], { P1: { size: 1, low: 1 } }).buses; assert.deepEqual([vb[0].bus, vb[0].type.low], [undefined, 1]);
 vb = plan(sl, ve, Date.now(), [ev({ BusID: "P1", Latitude: "25.088", GoBack: "1" }), ev({ BusID: "P2", Latitude: "20", GoBack: "1" })], { P1: { low: 1 }, P2: { low: 0 } }).buses; assert.equal(vb[0].type, undefined); // 車種混雜就不標
 vb = plan(sl, ve, Date.now(), [ev({ BusID: "P1", Latitude: "25.088", GoBack: "1" }), ev({ BusID: "P2", Latitude: "20", GoBack: "1" })], { P1: { low: 1, ramp: 1 }, P2: { low: 1, ramp: 0 } }).buses; assert.deepEqual([vb[0].type.low, vb[0].type.ramp], [1, undefined]); // 不是每輛都有斜坡就不標輪椅
+{ // 前面的站已「未發車」、中間有裁撤站：車在時間開始的那一站前
+  const s5 = shape(["一", "二", "三", "四", "上車", "六", "下車"], [25.14, 25.12, 25.1, 25.08, 25.06, 25.03, 25]); s5.SubRouteUID = "NWT55";
+  const e5 = ["一", "二", "三", "四", "上車", "六", "下車"].map((n, i) => ({ RouteUID: "R", StopUID: n, StopStatus: i < 2 ? 1 : i === 3 ? 4 : 0, ...(i >= 2 && i !== 3 ? { EstimateTime: 60 * i } : {}) }));
+  const b = plan(direct([s5], from, to), e5, Date.now(), [{ BusID: "MID", RouteID: "55", GoBack: "0", DutyStatus: "1", CarType: "1", Latitude: "25.12", Longitude: "121.4" }], {}).buses[0];
+  assert.deepEqual([b.bus.plate, b.bus.at, b.bus.left], ["MID", "二", 3]);
+}
 { // 車還在對向：標「對向」並給路線
   const rev = { ...shape([...N].reverse(), [...LAT].reverse(), 1) }; rev.SubRouteUID = "NWT55"; rev.Stops = rev.Stops.map((s) => ({ ...s, StopUID: "R" + s.StopUID }));
   const ll = direct([{ ...shape(N, LAT), SubRouteUID: "NWT55" }, rev], from, to), sub = ll[0].sub.slice(3);

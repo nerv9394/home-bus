@@ -279,9 +279,17 @@ export function busesAt(stops, i, j) {
     for (const e of s.Estimates || []) if (typeof e.EstimateTime === "number") add(e.EstimateTime, "live");
     // 往上游找後面的車：到站時間突然變大的地方，就是前一輛車的位置
     let toHere = 0;
-    for (let k = i; k > 0; k--) {
-      const cur = stops[k], up = stops[k - 1];
-      if (!live(cur) || !live(up)) break;
+    let k = i;
+    while (k > 0) {
+      let u = k - 1;
+      while (u >= 0 && stops[u].StopStatus === 4) u--; // 裁撤或今日不停的站，跳過
+      if (u < 0) break;
+      const cur = stops[k], up = stops[u];
+      if (!live(up)) {
+        if (cur1) cur1.st = k; // 上一站已經沒有時間：車剛過上一站
+        cur1 = null;
+        break;
+      }
       const d = cur.EstimateTime - up.EstimateTime;
       if (d >= 0) toHere += d;
       else {
@@ -292,8 +300,9 @@ export function busesAt(stops, i, j) {
           cur1 = add(up.EstimateTime + toHere, up.StopStatus === 1 ? "sched" : "est");
         }
       }
+      k = u;
     }
-    if (cur1 && !cur1.st && i > 0) cur1.st = 1; // 前面沒有別的車，這班還在起站附近
+    if (cur1 && !cur1.st) cur1.st = 1; // 前面沒有別的車，這班還在起站附近
   } else if (s.NextBusTime) {
     const sec = (Date.parse(s.NextBusTime) - Date.now()) / 1000;
     if (sec >= 0) add(sec, "sched");
