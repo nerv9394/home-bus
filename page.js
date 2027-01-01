@@ -35,7 +35,7 @@ button.on,button.main{background:var(--go);border-color:var(--go);color:var(--on
 #opts button,#opts select,#opts input{background:var(--bg)}#opts button.on{background:var(--go)}#opts[open]{padding-bottom:8px}
 .chips .stopped{color:var(--sub)}.wide{grid-column:1/-1}.sub.right{align-self:start;font-variant-numeric:tabular-nums}
 .car{display:flex;align-items:center;gap:8px;font-size:14px;margin:4px 0;color:var(--warn)}.car.low{color:var(--go)}.car svg{flex:none}.car .body{fill:currentColor;fill-opacity:.14;stroke:currentColor;stroke-width:2}.car .win{fill:currentColor;opacity:.45}.car .door{fill:var(--card);stroke:currentColor;stroke-width:1.8}.car .step,.car .tire{fill:currentColor}.car .road{stroke:currentColor;stroke-width:1;opacity:.35}.car span{font-weight:600}
-.more{min-height:36px;padding:0 12px;font-size:14px;color:var(--sub);justify-self:end}.panel{background:var(--card);border-radius:12px;padding:12px 14px;margin-top:6px}.panel .mini{height:220px}.panel{scroll-margin-bottom:110px}
+.more{min-height:36px;padding:0 12px;font-size:14px;color:var(--sub);justify-self:end}.panel{background:var(--card);border-radius:12px;padding:12px 14px;margin-top:6px}.panel .mini{height:270px;margin-bottom:8px}.panel .full{width:100%;min-height:40px;margin-bottom:8px}.panel{scroll-margin-bottom:110px}
 .ways{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:6px 0 12px}.ways button{padding:6px 4px;line-height:1.3}.ways b{display:block;font-size:18px}.ways button:disabled{opacity:.4}
 #mapdlg{width:100vw;max-width:none;height:100dvh;max-height:none;margin:0;padding:0;border-radius:0;overflow:hidden}#mapdlg[open]{display:flex;flex-direction:column}
 .mapwrap{position:relative;flex:1;min-height:0;isolation:isolate}#map{position:absolute;inset:0}.cross{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);font-size:44px;line-height:1;color:#c0142b;z-index:900;pointer-events:none}
@@ -308,7 +308,8 @@ function draw(){
     if(b.bus){
       var id=b.route+b.bus.plate,more=el('button','more',openBus===id?'收起':'車在哪');more.setAttribute('aria-expanded',openBus===id);
       if(!b.type)li.appendChild(el('span'));
-      more.onclick=function(){openBus=openBus===id?'':id;panel=null;draw()};li.appendChild(more);
+      more.onclick=function(){openBus=openBus===id?'':id;panel=null;wholeWay=false;draw();
+        var q=openBus&&document.querySelector('.panel');if(q)q.scrollIntoView({block:'center',behavior:'smooth'})};li.appendChild(more);
       if(openBus===id)li.appendChild(busPanel(b));
     }
     L.appendChild(li);
@@ -330,7 +331,7 @@ function carTag(t){var e=el('div','car'+(t.low?' low':''));e.innerHTML=carIcon(t
   // 有斜坡、升降設備，或車種是低地板（公車網也這樣標）
   if(t.ramp||t.chair){var w=el('span','wc');w.setAttribute('role','img');w.setAttribute('aria-label',t.ramp?'有斜坡或升降設備，輪椅可上':'無障礙公車（低地板）');w.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="10" cy="3.6" r="2.1" class="f"/><path d="M10 7.5v7h6.5l2.5 5.5h2M10 10.5h5.5M7.2 11.6a5.2 5.2 0 1 0 7 7"/></svg>';e.appendChild(w)}
   return e}
-var openBus='',panel=null; // 展開中的班次；同一份資料重畫時沿用面板，地圖才不會閃
+var wholeWay=false,openBus='',panel=null; // 展開中的班次；同一份資料重畫時沿用面板，地圖才不會閃
 function busPanel(b){
   var key=openBus+'|'+data.updated;if(panel&&panel.key===key)return panel.el;
   var v=b.bus,d=el('div','wide panel');
@@ -466,7 +467,12 @@ function miniMap(box,list,center,way){
       L.polyline(go,{color:'#0b6b43',weight:5,opacity:.85,interactive:false}).addTo(M);
       way.path.forEach(function(q){L.circleMarker(q,{radius:3,color:'#0b6b43',weight:1.5,fillColor:'#fff',fillOpacity:1,interactive:false}).addTo(M)});
     }
-    M.fitBounds(pts,{padding:[22,22],maxZoom:17});
+    if(way&&way.path){
+      // 先對準車和你的站；按鈕切換看全程
+      var near=[[way.lat,way.lon],[way.blat,way.blon]].concat(way.path.slice(0,way.path.length-way.ride+1)),sw=el('button','full','看全程');
+      function fit(){M.fitBounds(wholeWay?pts:near,{padding:[34,34],maxZoom:16,animate:false});sw.textContent=wholeWay?'看車的位置':'看全程'}
+      sw.type='button';sw.onclick=function(){wholeWay=!wholeWay;fit()};m.parentNode.insertBefore(sw,m.nextSibling);fit();
+    }else M.fitBounds(pts,{padding:[22,22],maxZoom:17});
     if(center)L.marker([center.lat,center.lon],{interactive:false,keyboard:false,icon:L.divIcon({className:'here',iconSize:[16,16]})}).addTo(M);
     list.forEach(function(x,i){var k=L.marker([x.lat,x.lon],{title:x.name,icon:L.divIcon({className:'num',html:x.label||String(i+1),iconSize:[26,26]}),zIndexOffset:-i}).addTo(M);k.on('click',x.tap);marks.push(k)});
     paint();
