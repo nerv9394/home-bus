@@ -129,9 +129,10 @@ function trip(){return S.trips[S.cur]||S.trips[S.cur=0]}
 function none(){return !S.trips.length}
 function hm(t){var d=new Date(t);return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
 function mins(ms){return Math.round(ms/60000)}
-var KIND={live:'即時',est:'依車輛位置推算',sched:'表定時間，可能會變'};
-function notYet(b,box){if(b.kind==='sched')box.appendChild(el('span','notyet','未發車'));return box}
-function wait(b){var m=Math.floor((b.at-Date.now())/60000);return m<1?(b.kind==='sched'?'表定已到':'即將進站'):m+' 分鐘'}
+var KIND={live:'即時',est:'依車輛位置推算',sched:'表定時間，可能會變',turn:'由對向的車推算，假設在頭站停 5 分鐘'};
+function soon(b){return b.kind==='sched'||b.kind==='turn'}
+function notYet(b,box){if(soon(b))box.appendChild(el('span','notyet','未發車'));return box}
+function wait(b){var m=Math.floor((b.at-Date.now())/60000);return m<1?(soon(b)?'表定已到':'即將進站'):(b.kind==='turn'?'約 ':'')+m+' 分鐘'}
 function post(path,body,again){
   return fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
    .then(function(r){
@@ -301,7 +302,7 @@ function draw(){
   bs=bs.filter(function(b){return !b.alt});
   bs.forEach(function(b,i){
     if(i)L.appendChild(el('li','gap',mins(b.at-bs[i-1].at)<1?'幾乎同時':'相差 '+mins(b.at-bs[i-1].at)+' 分鐘'));
-    var li=el('li','bus'+(can(b)?'':' miss')+(b.kind==='sched'?' sched':'')),same=bs.slice(i+1).filter(function(x){return x.route===b.route})[0];
+    var li=el('li','bus'+(can(b)?'':' miss')+(soon(b)?' sched':'')),same=bs.slice(i+1).filter(function(x){return x.route===b.route})[0];
     li.appendChild(notYet(b,el('div','r',b.route)));li.appendChild(el('div','t',wait(b)));
     li.appendChild(el('div','sub',b.board+(b.walk?'（走 '+b.walk+' 分鐘）':'')+' → '+b.alight));li.appendChild(el('div','sub right',hm(b.at)));
     // 沒有真實人數資料，只用跟前一班的間隔推測
@@ -339,7 +340,7 @@ var wholeWay=false,openBus='',panel=null; // 展開中的班次；同一份資�
 function busPanel(b){
   var key=openBus+'|'+data.updated;if(panel&&panel.key===key)return panel.el;
   var v=b.bus,d=el('div','wide panel');
-  d.appendChild(el('div','',(v.back?'還在對向，'+v.at+' 附近，折返後再 '+v.left+' 站到':v.left?'在 '+v.at+' 附近，還有 '+v.left+' 站':b.at-data.updated>120000?'在 '+v.at+' 附近，等發車':'已經到你的站附近')+(v.t?'（'+v.t+' 的位置）':'')));
+  d.appendChild(el('div','',(v.guess?'可能是這輛：':'')+(v.wait?'在頭站 '+v.at+' 等發車，離你 '+v.left+' 站':v.back?'還在對向，'+v.at+' 附近，折返後再 '+v.left+' 站到':v.left?'在 '+v.at+' 附近，還有 '+v.left+' 站':b.at-data.updated>120000?'在 '+v.at+' 附近，等發車':'已經到你的站附近')+(v.t?'（'+v.t+' 的位置）':'')));
   d.appendChild(el('div','sub','車牌 '+v.plate+(v.type&&v.type.ramp!=null?(v.type.ramp?'・有斜坡或升降設備':'・沒有斜坡設備'):'')));
   if(v.lat&&v.blat){miniMap(d,[{name:'公車',lat:v.lat,lon:v.lon,label:'車',on:function(){return true},tap:function(){}},{name:b.board,lat:v.blat,lon:v.blon,label:'站',tap:function(){}}].concat(v.path&&v.ride>1?[{name:b.alight,lat:v.path[v.path.length-1][0],lon:v.path[v.path.length-1][1],label:'下',tap:function(){}}]:[]),null,v);d.appendChild(el('div','sub','實線是車到你的站，虛線是你搭的路段。線是站牌相連，不是實際道路。按「更新班次」車會跟著動'))}
   panel={key:key,el:d};return d;
@@ -362,7 +363,7 @@ function drawStops(t,bs,ok,can){
     d.id='stop'+i;n.appendChild(el('span','',(i+1)+'. '+g.name));if(g.name===best&&order.length>1)n.appendChild(el('span','','建議去這站'));d.appendChild(n);
     d.appendChild(el('div','sub',(g.walk?'走 '+g.walk+' 分鐘':'就在旁邊')+'・'+g.routes.join('、')));
     var f=c.slice().sort(function(a,b){return home(a)-home(b)})[0];
-    d.appendChild(el('div','',f?'趕得上：'+c.slice(0,3).map(function(b){return b.route+' '+hm(b.at)+(b.kind==='sched'?'（未發車）':'')}).join('、'):'目前沒有趕得上的車'));
+    d.appendChild(el('div','',f?'趕得上：'+c.slice(0,3).map(function(b){return b.route+' '+hm(b.at)+(soon(b)?'（未發車）':'')}).join('、'):'目前沒有趕得上的車'));
     if(f)d.appendChild(el('div','sub','最快 '+hm(home(f))+' 到達'+(g.name!==best?'，比建議的晚 '+Math.max(0,mins(home(f)-home(ok[0])))+' 分鐘':'')));
     B.appendChild(d);
   });
@@ -378,10 +379,10 @@ function stopMap(B,t,order){
   // 你離得遠（還在路上）就不標，不然地圖會縮得太小
   var me=P&&L.some(function(x){return dist(P,x)<1200})?P:null,from=o&&!L.some(function(x){return dist(o,x)<40})?o:null;
   if(from)L.push({name:from.name,lat:from.lat,lon:from.lon,label:'起',tap:function(){}});
-  var key=JSON.stringify([L.map(function(x){return [x.name,x.label,x.lat,x.lon]}),me&&[me.lat.toFixed(4),me.lon.toFixed(4)]]);
+  var key=JSON.stringify([L.map(function(x){return [x.name,x.label,x.lat,x.lon]}),me?[me.lat.toFixed(4),me.lon.toFixed(4)]:!!P]);
   if(smap&&smap.key===key){B.appendChild(smap.el);return}
   var d=el('div','smap');B.appendChild(d);smap={key:key,el:d};miniMap(d,L,me);
-  var tip=[from?'「起」是'+from.name:'',me?'紅點是你':''].filter(Boolean).join('，');
+  var tip=[from?'「起」是行程設定的起點（'+from.name+'）':'',me?'紅點是你現在的位置':P?'你離這裡較遠，沒有標出':'還沒有你的定位'].filter(Boolean).join('，');
   d.appendChild(el('div','sub',(tip?tip+'。':'')+'點編號看那一站的車'));
 }
 // ---- 編輯行程 ----

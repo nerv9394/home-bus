@@ -11,7 +11,7 @@ const go = (shapes, e) => plan(direct(shapes, from, to), e);
 let out = go([shape(N, LAT)], etas(E1));
 assert.deepEqual(out.buses.map((b) => [b.sec, b.kind]), [[300, "live"], [720, "est"]]); // 第二班由位置推算
 assert.deepEqual([out.buses[0].board, out.buses[0].alight, out.buses[0].ride, out.buses[0].walk], ["上車", "下車", 600, 0]);
-assert.deepEqual(out.stops, [{ board: "上車", route: "847", walk: 0 }]);
+assert.deepEqual(out.stops, [{ board: "上車", route: "847", walk: 0, lat: 25.06, lon: 121.4 }]);
 // 車輛配對：第一班在 B（剛離站）、第二班在 A；車種查車牌
 const sl = direct([{ ...shape(N, LAT), SubRouteUID: "NWT55" }], from, to); sl[0].stops.forEach((x, i) => (x.StopUID = "NWT" + i));
 const ev = (o) => ({ RouteID: "55", DutyStatus: "1", GoBack: "0", CarType: "0", Longitude: "121.4", ...o });
@@ -34,6 +34,21 @@ vb = plan(sl, ve, Date.now(), [ev({ BusID: "P1", Latitude: "25.088", GoBack: "1"
   const all = ll[0].stops.map((s, i) => ({ RouteUID: ll[0].uid, StopUID: s.StopUID, EstimateTime: 900 + i * 60, StopStatus: 0 }));
   const b = plan(ll, all, Date.now(), [{ BusID: "BK", RouteID: sub, GoBack: "1", DutyStatus: "1", CarType: "1", Latitude: "25.09", Longitude: "121.4" }], {}).buses[0];
   assert.deepEqual([b.bus.plate, b.bus.back], ["BK", true]); assert.ok(b.bus.path.length > b.bus.ride && b.bus.ride >= 2);
+}
+{ // 還沒發車：對向快到終點的車配給表定班次，再後面的車另外推算
+  const rev = { ...shape([...N].reverse(), [...LAT].reverse(), 1), SubRouteUID: "NWT55" }; rev.Stops = rev.Stops.map((s) => ({ ...s, StopUID: "R" + s.StopUID }));
+  const ll = direct([{ ...shape(N, LAT), SubRouteUID: "NWT55" }, rev], from, to);
+  const rows = (sec) => N.map((n, i) => ({ RouteUID: "R", StopUID: n, StopStatus: 1, ...(sec ? { EstimateTime: sec + i * 60 } : {}) }));
+  const car = (id, lat, dir = "1") => ({ BusID: id, RouteID: "55", GoBack: dir, DutyStatus: "1", CarType: "1", Latitude: String(lat), Longitude: "121.4" });
+  const run = (sec, cars) => plan(ll, rows(sec), Date.now(), cars, {}).buses.map((b) => [b.kind, b.sec, b.bus && b.bus.plate, !!(b.bus && b.bus.back)]);
+  // 表定 20 分後到；近的在 B（剩 1 站 + 停 5 分 + 4 站 = 600 秒），遠的在「下車」（剩 6 站 = 960 秒，比表定早，不知何時開，不猜）
+  assert.deepEqual(run(960, [car("NEAR", 25.09), car("FAR", 25.001)]), [["sched", 1200, "NEAR", true]]);
+  assert.deepEqual(run(60, [car("FAR", 25.001)]), [["sched", 300, undefined, false], ["turn", 900, "FAR", true]]);
+  assert.deepEqual(run(0, [car("NEAR", 25.09)]), [["turn", 600, "NEAR", true]]);
+  assert.deepEqual(run(960, [car("WAIT", 25.1, "0"), car("NEAR", 25.09)]), [["sched", 1200, "WAIT", false]]);
+  assert.deepEqual(run(0, [car("WAIT", 25.1, "0")]), []);
+  const b = plan(ll, rows(960), Date.now(), [car("NEAR", 25.09)], {}).buses[0];
+  assert.deepEqual([b.type, b.maybe.low, b.bus.guess], [undefined, 1, true]);
 }
 const mixed = shape(N, LAT); mixed.Stops.reverse();
 assert.equal(go([mixed], etas(E1)).buses.length, 2); // 站點順序打亂

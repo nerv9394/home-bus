@@ -10,6 +10,7 @@ const LIVE_SEC = 10; // 免金鑰到站資料：10 秒內用同一份
 const ETA_SEC = 30; // 備用的 TDX 到站資料：30 秒內用同一份，少用查詢次數
 const SHAPE_SEC = 7 * 24 * 3600; // 路線站點表快取一週
 const HOP_SEC = 60; // 車輛所在那一段路的假設行車時間
+const REST_SEC = 5 * 60; // 折返時在頭站停多久的假設值
 const MAX_WAIT_SEC = 90 * 60;
 const MAX_ROUTES = 40;
 
@@ -258,14 +259,20 @@ export function findEnds(stops, from, to, r = RADIUS, fromOnly, toOnly) {
   return best;
 }
 
+// 從第 a 站開到第 b 站約幾秒
+function runSec(stops, a, b) {
+  let sum = 0;
+  for (let k = a; k < b; k++) {
+    const d = live(stops[k]) && live(stops[k + 1]) ? stops[k + 1].EstimateTime - stops[k].EstimateTime : -1;
+    sum += d >= 0 ? d : HOP_SEC;
+  }
+  return sum;
+}
+
 // 一條路線單一方向的各站（已照站序排好）→ 會到上車站的每一班車
 export function busesAt(stops, i, j) {
   // 車程：累加相鄰站的時間差；遇到另一輛車（時間變小）就用假設值
-  let ride = 0;
-  for (let k = i; k < j; k++) {
-    const d = live(stops[k]) && live(stops[k + 1]) ? stops[k + 1].EstimateTime - stops[k].EstimateTime : -1;
-    ride += d >= 0 ? d : HOP_SEC;
-  }
+  const ride = runSec(stops, i, j);
   const s = stops[i];
   const out = [];
   const add = (sec, kind) => {
@@ -367,6 +374,25 @@ function findBack(stops, k, opp, events, used, sec) {
   }
   return best ? { ...place(best, opp, k, best.left, used, stops), back: true } : undefined;
 }
+// 還沒發車的班次會用哪輛車：在頭站等的，或對向快到終點、準備折返的
+function turning(stops, k, opp, mine, back, used) {
+  const head = pos(stops[0]), out = [], go = runSec(stops, 0, k);
+  if (!head) return out;
+  for (const v of mine) {
+    const at = { lat: +v.Latitude, lon: +v.Longitude };
+    if (!used.has(v.BusID) && meters(head, at) <= 300) out.push({ v, at, idx: 0, left: k, sec: go, wait: true });
+  }
+  const end = opp && pos(opp[opp.length - 1]);
+  if (end && meters(end, head) <= 800) // 對向終點和這邊頭站在同一處，才算折返
+    for (const v of back) {
+      const at = { lat: +v.Latitude, lon: +v.Longitude };
+      let idx = -1, m = 700;
+      opp.forEach((s, n) => { const p = pos(s), x = p ? meters(p, at) : Infinity; if (x <= m) { m = x; idx = n; } });
+      if (idx < 0 || used.has(v.BusID)) continue;
+      out.push({ v, at, idx, left: opp.length - 1 - idx + k, sec: runSec(opp, idx, opp.length - 1) + REST_SEC + go });
+    }
+  return out.sort((a, b) => a.sec - b.sec);
+}
 const line = (stops) => stops.map(pos).filter(Boolean).map((p) => [+p.lat.toFixed(5), +p.lon.toFixed(5)]);
 
 // 沒有車籍資料時，照公車網的做法用車種判斷：0 一般、1 低地板（算無障礙）
@@ -377,6 +403,7 @@ export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) 
   const buses = [], routes = {}, stopList = [];
   for (const l of lines) {
     const stops = l.stops.map((s) => ({ ...s, ...(eta.get([l.uid, s.StopUID].join("|")) || {}) }));
+    const opp = l.opp && l.opp.map((s) => ({ ...s, ...(eta.get([l.uid, s.StopUID].join("|")) || {}) }));
     const status = stops[l.i].StopStatus;
     routes[l.route] = routes[l.route] || { route: l.route, ended: true, off: true };
     if (status !== 3 && status !== 4) routes[l.route].ended = false; // 3＝末班已過，4＝今日未營運
@@ -392,29 +419,54 @@ export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) 
       const used = new Set();
       const board = name(l.stops[k].StopName);
       if (!stopList.some((x) => x.board === board && x.route === l.route)) stopList.push({ board, route: l.route, walk: walkMin(d), lat: l.stops[k].StopPosition?.PositionLat, lon: l.stops[k].StopPosition?.PositionLon });
-      for (const b of busesAt(stops, k, l.j)) {
-        // 附屬路線和跨縣市資料會重複，同號同站且時間相近就只留一筆
+      const list = busesAt(stops, k, l.j).map((b) => {
         let bus;
         if (b.kind !== "sched") {
           bus = findBus(stops, b.st || 1, k, mine, used);
           // 前面沒有別的車、本方向也找不到：車可能還在對向
           if (!bus && (b.st || 1) === 1 && l.opp) bus = findBack(stops, k, l.opp, back, used, b.sec);
         }
+        return { ...b, bus };
+      });
+      // 還沒發車的班次：推測是哪輛車；表定班次之後，再用對向的車推算
+      if (status !== 3 && status !== 4) {
+        const cars = turning(stops, k, opp, mine, back, used);
+        const give = (c) => ({ ...place(c, c.wait ? stops : opp, k, c.left, used, stops), back: !c.wait, wait: c.wait, guess: true });
+        let last = 0;
+        for (const b of list.filter((x) => x.kind === "sched").sort((x, y) => x.sec - y.sec)) {
+          last = b.sec;
+          const n = cars.findIndex((c) => c.sec <= b.sec + 300);
+          if (n >= 0) b.bus = give(cars.splice(n, 1)[0]);
+        }
+        let more = 0;
+        for (const c of cars) {
+          // 在頭站等、又沒有表定時間的，不知道何時開，不猜
+          if (c.wait || more >= 2 || c.sec <= last + 300 || c.sec > MAX_WAIT_SEC || list.some((x) => Math.abs(x.sec - c.sec) < 180)) continue;
+          if (buses.some((x) => x.route === l.route && x.board === board && x.bus && x.bus.plate === c.v.BusID)) continue;
+          list.push({ sec: Math.round(c.sec), kind: "turn", ride: runSec(stops, k, l.j), bus: give(c) });
+          more++;
+        }
+      }
+      for (const b of list) {
+        // 附屬路線和跨縣市資料會重複，同號同站且時間相近就只留一筆
+        const bus = b.bus, soon = b.kind === "sched" || b.kind === "turn";
         if (bus) {
           bus.type = typeOf(bus.plate, bus.car);
           // 地圖上的路線：車 → 你的站 → 下車站
           bus.path = line([...(bus.back ? [...l.opp.slice(bus.idx), ...stops.slice(0, k)] : stops.slice(bus.idx, k)), ...stops.slice(k, l.j + 1)]);
           bus.ride = line(stops.slice(k, l.j + 1)).length;
         }
-        const type = (bus && bus.type) || (b.kind === "sched" ? undefined : same);
+        const type = soon ? undefined : (bus && bus.type) || same;
+        const maybe = soon ? (bus && bus.type) || (same && { low: same.low, size: same.size }) : undefined;
         const dup = buses.find((x) => x.route === l.route && x.board === board && Math.abs(x.sec - b.sec) < 90);
         if (dup) {
           if (!dup.bus) dup.bus = bus;
           if (!dup.type) dup.type = type;
+          if (!dup.maybe) dup.maybe = maybe;
           continue;
         }
         buses.push({
-          sec: b.sec, kind: b.kind, ride: b.ride, bus, type, maybe: type || !same ? undefined : { low: same.low, size: same.size }, route: l.route, at: now + b.sec * 1000, alt: n > 0, // alt：同一班車的另一個上車站
+          sec: b.sec, kind: b.kind, ride: b.ride, bus, type, maybe, route: l.route, at: now + b.sec * 1000, alt: n > 0, // alt：同一班車的另一個上車站
           board, walk: walkMin(d), alight: name(l.stops[l.j].StopName), walk2: walkMin(l.toM),
         });
       }
@@ -490,7 +542,7 @@ async function apiNext(url, env) {
   return {
     trips: results.map((p) => ({
       updated: p.updated,
-      buses: p.buses.filter((b) => !b.alt).sort((a, b) => a.at - b.at).slice(0, 12).map((b) => ({
+      buses: p.buses.filter((b) => !b.alt && b.kind !== "turn").sort((a, b) => a.at - b.at).slice(0, 12).map((b) => ({
         route: b.route, at: b.at, kind: b.kind, board: b.board, walk: b.walk, arrive: b.at + b.ride * 1000, low: b.type ? b.type.low : null, ramp: b.type && (b.type.ramp || b.type.chair) ? 1 : 0,
       })),
     })),
