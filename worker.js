@@ -146,18 +146,17 @@ const name = (x) => (x && x.Zh_tw) || "";
 const inBox = (b, lat, lon) => Math.abs(lat - b.lat) <= 0.006 && Math.abs(lon - b.lon) <= 0.007;
 const files = new Map();
 export const forget = () => files.clear(); // 測試用
-function readFile(env, path) {
-  if (!files.has(path)) {
-    if (files.size > 80) files.clear();
-    const job = env.ASSETS.fetch(new Request("https://assets.local/" + path)).then((r) => {
-      if (r.status === 404) return ""; // 那一格沒有站牌
-      if (!r.ok) throw new Error(path + " " + r.status);
-      return r.text();
-    });
-    job.catch(() => files.delete(path));
-    files.set(path, job);
-  }
-  return files.get(path);
+// 只留讀完的文字。不能把還沒完成的 Promise 留給別的請求用，Workers 會出錯
+async function readFile(env, path) {
+  const hit = files.get(path);
+  if (hit !== undefined) return hit;
+  const r = await env.ASSETS.fetch(new Request("https://assets.local/" + path));
+  if (!r.ok && r.status !== 404) throw new Error(path + " " + r.status);
+  const text = r.ok ? await r.text() : ""; // 404：那一格沒有站牌
+  if (!r.ok && r.body) await r.body.cancel();
+  if (files.size > 80) files.clear();
+  files.set(path, text);
+  return text;
 }
 // 某個位置附近的格子：{ r: 路線編號, s: [站名, 緯度, 經度] }
 async function cellsNear(env, city, p) {
@@ -186,10 +185,12 @@ async function linesBetween(env, city, pairs) {
     const [x, y] = await Promise.all([a, b].map(async (p) => new Set((await cellsNear(env, city, p)).flatMap((c) => c.r))));
     for (const u of x) if (y.has(u)) ids.add(u);
   }));
-  const rows = await Promise.all([...ids].map(async (u) => {
-    const text = "\n" + (await readFile(env, `${city}/r/${bucket(u)}.txt`)), at = text.indexOf("\n" + u + "\t");
+  const books = {};
+  await Promise.all([...new Set([...ids].map(bucket))].map(async (k) => (books[k] = "\n" + (await readFile(env, `${city}/r/${k}.txt`)))));
+  const rows = [...ids].map((u) => {
+    const text = books[bucket(u)], at = text.indexOf("\n" + u + "\t");
     return at < 0 ? [] : JSON.parse(text.slice(at + u.length + 2, text.indexOf("\n", at + 1)));
-  }));
+  });
   return rows.flat()
     .filter((x) => pairs.some(([a, b]) => x.t.some((s) => inBox(a, s[2], s[3])) && x.t.some((s) => inBox(b, s[2], s[3]))))
     .map((x) => ({ RouteUID: x.u, SubRouteUID: x.s, Direction: x.d, RouteName: { Zh_tw: x.n }, Stops: x.t.map((s, k) => ({ StopUID: s[0], ...asStop(s[1], s[2], s[3]), StopSequence: k + 1 })) }));
@@ -659,7 +660,7 @@ export default {
       body = next ? await apiNext(new URL(req.url), env) : await h(await req.json(), env);
     } catch (e) {
       if (!(e instanceof UserError)) console.error(e);
-      body = { error: e instanceof UserError ? e.message : "伺服器出錯，請稍後再試" };
+      body = e instanceof UserError ? { error: e.message } : { error: "伺服器出錯，請稍後再試", why: String(e && e.message).slice(0, 120) };
       status = 502;
     }
     return Response.json(body, { status, headers: { "cache-control": "no-store" } });
