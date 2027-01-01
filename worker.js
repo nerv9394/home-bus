@@ -414,7 +414,7 @@ export function plan(lines, etaRows, now = Date.now(), events = [], fleet = {}) 
           continue;
         }
         buses.push({
-          sec: b.sec, kind: b.kind, ride: b.ride, bus, type, route: l.route, at: now + b.sec * 1000, alt: n > 0, // alt：同一班車的另一個上車站
+          sec: b.sec, kind: b.kind, ride: b.ride, bus, type, maybe: type || !same ? undefined : { low: same.low, size: same.size }, route: l.route, at: now + b.sec * 1000, alt: n > 0, // alt：同一班車的另一個上車站
           board, walk: walkMin(d), alight: name(l.stops[l.j].StopName), walk2: walkMin(l.toM),
         });
       }

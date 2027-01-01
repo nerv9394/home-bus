@@ -59,6 +59,7 @@ h2{font-size:20px;margin:4px 0 12px}h3{font-size:16px;margin:20px 0 8px}input{wi
 .stop .n{display:flex;justify-content:space-between;gap:10px;font-weight:700}.stop .n span:nth-child(2){color:var(--go);white-space:nowrap}
 #ends section>button{margin:0 8px 0 0}
 .hits .main{text-align:center;margin-top:10px}
+.car.guess{opacity:.6}
 .wc{display:grid;place-items:center;width:26px;height:26px;border-radius:7px;background:#1f5fbf;color:#fff}.wc path{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.wc .f{fill:currentColor}
 .tdx{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}.tdx a{display:block;background:#fff;border-radius:6px;padding:5px 8px;line-height:0}.tdx+.about{margin-top:4px}
 #empty{display:none}#view.empty #empty{display:block;margin-top:32px}#empty h2{margin:0 0 8px}#view.empty>:not(#tabs):not(#empty):not(.about){display:none}.ic:disabled,#trip:disabled{opacity:.45}
@@ -127,7 +128,7 @@ function trip(){return S.trips[S.cur]||S.trips[S.cur=0]}
 function none(){return !S.trips.length}
 function hm(t){var d=new Date(t);return ('0'+d.getHours()).slice(-2)+':'+('0'+d.getMinutes()).slice(-2)}
 function mins(ms){return Math.round(ms/60000)}
-var KIND={live:'即時',est:'依車輛位置推算',sched:'表定'};
+var KIND={live:'即時',est:'依車輛位置推算',sched:'還沒發車，表定時間'};
 function wait(b){var m=Math.floor((b.at-Date.now())/60000);return m<1?'即將進站':m+' 分鐘'}
 function post(path,body,again){
   return fetch(path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})
@@ -305,9 +306,10 @@ function draw(){
     var g=i?(b.at-bs[i-1].at)/60000:null,c=g==null||bs[i-1].board!==b.board?'':g<=3?'推測較空':g>=20?'推測較多人':'';
     li.appendChild(el('div','sub wide',[KIND[b.kind],same?'下一班 '+b.route+' 隔 '+mins(same.at-b.at)+' 分鐘':'',c].filter(Boolean).join('・')));
     if(b.type)li.appendChild(carTag(b.type));
+    else if(b.maybe)li.appendChild(carTag(b.maybe,'多半'));
     if(b.bus){
       var id=b.route+b.bus.plate,more=el('button','more',openBus===id?'收起':'車在哪');more.setAttribute('aria-expanded',openBus===id);
-      if(!b.type)li.appendChild(el('span'));
+      if(!b.type&&!b.maybe)li.appendChild(el('span'));
       more.onclick=function(){openBus=openBus===id?'':id;panel=null;wholeWay=false;draw();
         var q=openBus&&document.querySelector('.panel');if(q)q.scrollIntoView({block:'center',behavior:'smooth'})};li.appendChild(more);
       if(openBus===id)li.appendChild(busPanel(b));
@@ -327,7 +329,7 @@ function carIcon(t){
   return '<svg viewBox="0 0 76 34" width="76" height="34" aria-hidden="true">'+g+'</svg>';
 }
 function carText(t){return (t.low?'無階梯':'有階梯')+(t.size===2?'・中型車':t.size===3?'・小型車':'')}
-function carTag(t){var e=el('div','car'+(t.low?' low':''));e.innerHTML=carIcon(t);e.appendChild(el('span','',carText(t)));
+function carTag(t,pre){var e=el('div','car'+(t.low?' low':'')+(pre?' guess':''));e.innerHTML=carIcon(t);e.appendChild(el('span','',(pre||'')+carText(t)));
   // 有斜坡、升降設備，或車種是低地板（公車網也這樣標）
   if(t.ramp||t.chair){var w=el('span','wc');w.setAttribute('role','img');w.setAttribute('aria-label',t.ramp?'有斜坡或升降設備，輪椅可上':'無障礙公車（低地板）');w.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="10" cy="3.6" r="2.1" class="f"/><path d="M10 7.5v7h6.5l2.5 5.5h2M10 10.5h5.5M7.2 11.6a5.2 5.2 0 1 0 7 7"/></svg>';e.appendChild(w)}
   return e}
